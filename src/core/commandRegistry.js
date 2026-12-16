@@ -46,6 +46,7 @@ export function createCommandRegistry(commandDefs = []) {
         godOnly: Boolean(def.godOnly),
         cooldownMs: Math.max(0, Number(def.cooldownMs ?? 2000)),
         requiredPermissions: Object.freeze([...(def.requiredPermissions ?? [])]),
+        anyPermissions: Object.freeze([...(def.anyPermissions ?? [])]),
         execute: def.execute,
       })
     );

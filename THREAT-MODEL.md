@@ -59,6 +59,9 @@
 | **T-13** | Elevation / Tampering | Regular member without `ManageChannels` runs `,lock`/`,unlock` or targets another guild's channel | High | `auth-review`, `rbac-design` | Dispatcher requires `ManageChannels` for non-God users; handler re-checks target `guildId`, channel `ManageChannels`, and non-thread `permissionOverwrites`; negative tests fail closed. |
 | **T-14** | Elevation / Denial | `,unlock` explicitly grants `SendMessages: true` (overriding restricted category/muted setups) or crashes on missing bot permissions (`50013`) | High | `auth-review`, `flow-security` | `lock` sets `{ SendMessages: false }`; `unlock` resets `{ SendMessages: null }` (inherit); bot permission check & sanitized `50013` handler fail cleanly without stack traces. |
 | **T-15** | Integrity / Time Skew | Bot accounts, offline crash downtime, mute/deaf transitions, or IST midnight crossover corrupt `vc_ms`/`mute_ms`/`deaf_ms` | Medium | `flow-security`, `sqlite-development` | Bots ignored; mute/deaf/stream/video segments flush accurately on state transitions & live queries; `splitIntervalByIstDay` splits intervals across `18:30Z`; orphan crash sessions discarded on startup. |
+| **T-16** | Tampering / Unfair Draw | Weak RNG (`Math.random()`), multi-entry spam, post-expiry entry, or concurrent TOCTOU double-finalization skews giveaway draws | Critical | `flow-security`, `crypto-review`, `sqlite-development` | Draws use `crypto.randomInt`; SQLite `PRIMARY KEY (giveaway_id, user_id)` prevents multi-entry; conditional `UPDATE ... WHERE id = ? AND status = 'active'` prevents TOCTOU double-finalize; late entries fail closed. |
+| **T-17** | Elevation / IDOR | Regular member starts/rerolls giveaway, spoofs cross-guild reply reference on `greroll`, or pings `@everyone`/`@here` inside giveaway `<prize>` | High | `auth-review`, `flow-security`, `injection-flaws` | `gstart`/`greroll` require `ManageGuild` or `ManageEvents` (or `GOD_IDS`); `greroll` requires in-guild reply target to an `ended` giveaway; `allowedMentions: { parse: [], users: winnerIds, repliedUser: false }` prevents mass/role pings. |
+| **T-18** | Denial of Service | Unbounded `<duration>` triggers 32-bit Node `setTimeout` overflow, `<winners>` DoS loop, or ReDoS stalls parsing; bot restart drops active giveaway | Medium | `securability-engineering`, `availability` | Duration parsed in linear $O(n)$ bounded `[1s, 30d]`; winners clamped `[1, 50]`; prize capped `256` chars; SQLite-backed scheduler resumes active giveaways on restart without 32-bit timer overflow. |
 
 ## 5. Pre-Seeded Actor × Surface Coverage Matrix (Audit Contract)
 
@@ -67,8 +70,9 @@
 | `.env` / Startup Config | N/A | N/A | N/A | N/A | ⬜ |
 | Prefix Parser & Bypass (`messageCreate`) | ⬜ | ⬜ | ⬜ | ⬜ | N/A |
 | Message & VC Counters + IST Windowing | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
-| SQLite Stores (`statsStore` & `vcStore`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
+| SQLite Stores (`statsStore`, `vcStore`, `giveawayStore`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | `lock` & `unlock` Channel Moderation | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
+| `gstart`, `greroll` & Giveaway Entry Buttons | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
 | `m`, `vc` & `lb m`/`dm`/`vc`/`dvc` | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | Pagination Buttons (`interactionCreate`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | Rate Limiter & Error Handling | N/A | ⬜ | ⬜ | ⬜ | ⬜ |

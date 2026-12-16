@@ -74,6 +74,37 @@ CREATE TABLE IF NOT EXISTS guild_vc_active_sessions (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (guild_id, user_id)
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS guild_giveaways (
+  id TEXT NOT NULL PRIMARY KEY,
+  guild_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  host_id TEXT NOT NULL,
+  prize TEXT NOT NULL,
+  winner_count INTEGER NOT NULL CHECK (winner_count >= 1 AND winner_count <= 50),
+  ends_at_ms INTEGER NOT NULL CHECK (ends_at_ms > 0),
+  ended_at_ms INTEGER,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
+  winners_json TEXT NOT NULL DEFAULT '[]',
+  reroll_count INTEGER NOT NULL DEFAULT 0 CHECK (reroll_count >= 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_giveaways_guild_msg
+  ON guild_giveaways (guild_id, message_id);
+
+CREATE INDEX IF NOT EXISTS idx_giveaways_due
+  ON guild_giveaways (status, ends_at_ms);
+
+CREATE TABLE IF NOT EXISTS guild_giveaway_entries (
+  giveaway_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  entered_at_ms INTEGER NOT NULL CHECK (entered_at_ms > 0),
+  PRIMARY KEY (giveaway_id, user_id),
+  FOREIGN KEY (giveaway_id) REFERENCES guild_giveaways (id) ON DELETE CASCADE
+) STRICT;
 `;
 
 function ensureColumns(db, tableName, columnDefs) {

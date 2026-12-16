@@ -3,6 +3,8 @@ import { allCommands, createCommands } from './commands/index.js';
 import { createCommandRegistry } from './core/commandRegistry.js';
 import { createDispatcher } from './core/dispatcher.js';
 import { createPaginationHandler } from './interactions/paginationHandler.js';
+import { createGiveawayHandler } from './interactions/giveawayHandler.js';
+import { createGiveawayScheduler } from './services/giveawayScheduler.js';
 
 function isTrackableGuildMessage(message) {
   return Boolean(
@@ -18,7 +20,15 @@ function isTrackableGuildMessage(message) {
 /**
  * Instantiates and wires the Discord.js Client without immediately logging in (DI-friendly).
  */
-export function createBot({ config, logger, statsStore = null, vcStore = null, commands, onActivated = null }) {
+export function createBot({
+  config,
+  logger,
+  statsStore = null,
+  vcStore = null,
+  giveawayStore = null,
+  commands,
+  onActivated = null,
+}) {
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
@@ -32,7 +42,10 @@ export function createBot({ config, logger, statsStore = null, vcStore = null, c
   });
 
   const commandList =
-    commands ?? (statsStore || vcStore ? createCommands({ statsStore, vcStore, logger }) : allCommands);
+    commands ??
+    (statsStore || vcStore || giveawayStore
+      ? createCommands({ statsStore, vcStore, giveawayStore, logger })
+      : allCommands);
   const registry = createCommandRegistry(commandList);
   const dispatch = createDispatcher({
     prefix: config.prefix,
@@ -42,9 +55,14 @@ export function createBot({ config, logger, statsStore = null, vcStore = null, c
   });
   const handlePagination =
     statsStore || vcStore ? createPaginationHandler({ statsStore, vcStore, logger }) : null;
+  const handleGiveaway = giveawayStore ? createGiveawayHandler({ giveawayStore, logger }) : null;
+  const giveawayScheduler = giveawayStore
+    ? createGiveawayScheduler({ giveawayStore, client, logger })
+    : null;
   let shuttingDown = false;
   client.markShuttingDown = () => {
     shuttingDown = true;
+    giveawayScheduler?.stop();
   };
 
   client.once(Events.ClientReady, (readyClient) => {
@@ -55,6 +73,7 @@ export function createBot({ config, logger, statsStore = null, vcStore = null, c
         logger.error({ event: 'vc_reconcile_failed', err });
       }
     }
+    giveawayScheduler?.start();
     const commandNames = registry.list().map((cmd) => cmd.name);
     logger.info({
       event: 'bot_ready',
@@ -93,15 +112,17 @@ export function createBot({ config, logger, statsStore = null, vcStore = null, c
   });
 
   client.on(Events.InteractionCreate, (interaction) => {
-    if (shuttingDown || !handlePagination) return;
-    void handlePagination(interaction).catch((err) => {
+    if (shuttingDown) return;
+    const onError = (err) => {
       logger.error({
         event: 'interaction_error',
         guildId: interaction?.guildId ?? 'dm',
         userId: interaction?.user?.id ?? 'unknown',
         err,
       });
-    });
+    };
+    if (handlePagination) void handlePagination(interaction).catch(onError);
+    if (handleGiveaway) void handleGiveaway(interaction).catch(onError);
   });
 
   client.on(Events.VoiceStateUpdate, (oldState, newState) => {

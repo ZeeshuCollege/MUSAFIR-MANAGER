@@ -51,7 +51,9 @@ function checkAuthorization(message, parsed) {
       subtitle: 'This command can only be used inside a Discord server.',
     };
   }
-  if (command.requiredPermissions.length > 0 && !isGod) {
+  const hasRequired = command.requiredPermissions.length > 0;
+  const hasAny = command.anyPermissions?.length > 0;
+  if ((hasRequired || hasAny) && !isGod) {
     if (!message.guildId) {
       return {
         allowed: false,
@@ -61,7 +63,12 @@ function checkAuthorization(message, parsed) {
       };
     }
     const memberPerms = message.member?.permissions;
-    if (!memberPerms || typeof memberPerms.has !== 'function' || !memberPerms.has(command.requiredPermissions)) {
+    const permOk =
+      memberPerms &&
+      typeof memberPerms.has === 'function' &&
+      (!hasRequired || memberPerms.has(command.requiredPermissions)) &&
+      (!hasAny || command.anyPermissions.some((perm) => memberPerms.has(perm)));
+    if (!permOk) {
       return {
         allowed: false,
         reason: 'missing_permissions',

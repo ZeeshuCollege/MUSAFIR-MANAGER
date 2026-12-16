@@ -3,6 +3,7 @@ import { createLogger, formatActivationBanner, sanitizeSecretText } from './util
 import { openDatabase } from './db/database.js';
 import { createStatsStore } from './db/statsStore.js';
 import { createVcStore } from './db/vcStore.js';
+import { createGiveawayStore } from './db/giveawayStore.js';
 import { createBot } from './bot.js';
 
 function main() {
@@ -24,11 +25,13 @@ function main() {
   const db = openDatabase(config.dbPath);
   const statsStore = createStatsStore(db);
   const vcStore = createVcStore(db);
+  const giveawayStore = createGiveawayStore(db);
   const client = createBot({
     config,
     logger,
     statsStore,
     vcStore,
+    giveawayStore,
     onActivated: (info) => {
       process.stdout.write(formatActivationBanner(info));
     },
