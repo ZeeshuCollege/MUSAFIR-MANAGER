@@ -14,8 +14,13 @@ export function formatMetricRow(badge, label, value, unit = '') {
   return `${formatBadge(badge)} **${label}** - **${value}**${unitSuffix}`;
 }
 
-export function formatUptime(uptimeMs) {
-  const totalSeconds = Math.max(0, Math.floor((Number(uptimeMs) || 0) / 1000));
+/**
+ * Formats milliseconds into compact human-readable duration (e.g. '1h 1m 1s' or '0s').
+ * @param {number} durationMs
+ * @returns {string}
+ */
+export function formatDuration(durationMs) {
+  const totalSeconds = Math.max(0, Math.floor((Number(durationMs) || 0) / 1000));
   const days = Math.floor(totalSeconds / 86400);
   const hours = Math.floor((totalSeconds % 86400) / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -27,4 +32,8 @@ export function formatUptime(uptimeMs) {
   if (minutes > 0 || hours > 0 || days > 0) parts.push(`${minutes}m`);
   parts.push(`${seconds}s`);
   return parts.join(' ');
+}
+
+export function formatUptime(uptimeMs) {
+  return formatDuration(uptimeMs);
 }

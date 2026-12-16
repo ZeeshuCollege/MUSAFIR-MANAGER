@@ -1,42 +1,16 @@
-import { BOT_BRAND, COLORS, formatBadge } from '../ui/theme.js';
+import { BOT_BRAND, formatBadge } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import { formatIstDayLabel, formatResetCountdown, getMsUntilNextIstMidnight } from '../utils/istTime.js';
-
-const MENTION_OR_ID_RE = /^(?:<@!?(\d{17,20})>|(\d{17,20}))$/;
+import {
+  buildBotExcludedPayload,
+  buildUserNotFoundPayload,
+  resolveGuildTargetUser,
+} from '../utils/userResolver.js';
 
 function formatRankRow(badge, label, count, rank) {
   const noun = count === 1 ? 'message' : 'messages';
   const rankText = rank ? ` · \`#${rank}\`` : '';
   return `${formatBadge(badge)} **${label}** - **${count}** ${noun}${rankText}`;
-}
-
-async function resolveTargetUser(message, args, statsStore) {
-  if (!args[0]) {
-    return { ok: true, userId: message.author.id, isBot: Boolean(message.author.bot) };
-  }
-
-  const match = MENTION_OR_ID_RE.exec(String(args[0]).trim());
-  if (!match) {
-    return { ok: false, reason: 'invalid_format' };
-  }
-
-  const candidateId = match[1] ?? match[2];
-  const mentioned = message.mentions?.users?.get(candidateId);
-  if (mentioned) {
-    return { ok: true, userId: mentioned.id, isBot: Boolean(mentioned.bot) };
-  }
-
-  const fetchedMember = await message.guild?.members?.fetch?.(candidateId).catch(() => null);
-  if (fetchedMember) {
-    return { ok: true, userId: candidateId, isBot: Boolean(fetchedMember.user?.bot) };
-  }
-
-  const existing = statsStore.getUserStats({ guildId: message.guildId, userId: candidateId });
-  if (existing.hasRecord) {
-    return { ok: true, userId: candidateId, isBot: false };
-  }
-
-  return { ok: false, reason: 'not_found' };
 }
 
 /**
@@ -53,28 +27,18 @@ export function createMessageCommand(statsStore) {
     cooldownMs: 2000,
 
     async execute({ message, args, prefix }) {
-      const target = await resolveTargetUser(message, args, statsStore);
+      const target = await resolveGuildTargetUser(message, args, (candidateId) =>
+        statsStore.getUserStats({ guildId: message.guildId, userId: candidateId }).hasRecord
+      );
       if (!target.ok) {
-        const errorEmbed = createUiEmbed({
-          title: 'User Not Found',
-          subtitle: 'Specify a valid server member mention or Discord user ID.',
-          lines: [`${formatBadge('USE')} \`${prefix}m\` or \`${prefix}m @user\``],
-          footerLeft: `Prefix: ${prefix}`,
-          footerRight: BOT_BRAND,
-          color: COLORS.ROSE_ERROR,
-        });
-        await message.reply(buildSafeReplyPayload({ embeds: [errorEmbed] }));
+        await message.reply(buildUserNotFoundPayload(prefix, 'm'));
         return;
       }
 
       if (target.isBot) {
-        const botEmbed = createUiEmbed({
-          title: 'Message Stats',
-          subtitle: 'Bot accounts are excluded from member message tracking.',
-          footerLeft: `Prefix: ${prefix}`,
-          footerRight: BOT_BRAND,
-        });
-        await message.reply(buildSafeReplyPayload({ embeds: [botEmbed] }));
+        await message.reply(
+          buildBotExcludedPayload('Message Stats', 'Bot accounts are excluded from member message tracking.', prefix)
+        );
         return;
       }
 

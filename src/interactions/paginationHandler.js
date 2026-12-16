@@ -2,7 +2,7 @@ import { MessageFlags } from 'discord.js';
 import { RateLimiter } from '../utils/rateLimiter.js';
 import { buildLeaderboardPayload } from '../ui/leaderboardView.js';
 
-const LB_CUSTOM_ID_RE = /^lb-(m|dm):(first|prev|close|next|last):(\d{17,20}):(\d{1,5})$/;
+const LB_CUSTOM_ID_RE = /^lb-(m|dm|vc|dvc):(first|prev|close|next|last):(\d{17,20}):(\d{1,5})$/;
 
 function resolveNextPage(action, currentPage, totalPages) {
   switch (action) {
@@ -23,7 +23,7 @@ function resolveNextPage(action, currentPage, totalPages) {
  * Handles leaderboard button interactions with server-side actor verification and throttling.
  * ASVS V4.1 / V2.4: binds customId ownerId to interaction.user.id and scopes queries to guildId.
  */
-export function createPaginationHandler({ statsStore, logger, rateLimiter }) {
+export function createPaginationHandler({ statsStore, vcStore = null, logger, rateLimiter }) {
   const buttonLimiter = rateLimiter ?? new RateLimiter({ windowMs: 4000, maxRequests: 6 });
 
   return async function handleInteraction(interaction) {
@@ -72,7 +72,10 @@ export function createPaginationHandler({ statsStore, logger, rateLimiter }) {
       return;
     }
 
-    const currentData = statsStore.getLeaderboardPage({
+    const targetStore = mode === 'vc' || mode === 'dvc' ? vcStore : statsStore;
+    if (!targetStore) return;
+
+    const currentData = targetStore.getLeaderboardPage({
       guildId: interaction.guildId,
       mode,
       page: Number.parseInt(rawPage, 10),
@@ -83,7 +86,7 @@ export function createPaginationHandler({ statsStore, logger, rateLimiter }) {
     const updatedData =
       targetPage === currentData.page
         ? currentData
-        : statsStore.getLeaderboardPage({
+        : targetStore.getLeaderboardPage({
             guildId: interaction.guildId,
             mode,
             page: targetPage,

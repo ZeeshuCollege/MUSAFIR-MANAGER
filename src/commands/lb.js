@@ -3,26 +3,39 @@ import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import { buildLeaderboardPayload } from '../ui/leaderboardView.js';
 
 /**
- * Creates the `lb` command supporting `lb m` (all-time) and `lb dm` (daily IST).
+ * Creates the `lb` command supporting message (`m`, `dm`) and voice (`vc`, `dvc`) leaderboards.
  */
-export function createLeaderboardCommand(statsStore) {
+export function createLeaderboardCommand(deps) {
+  const isDirectStore = deps && typeof deps.getLeaderboardPage === 'function';
+  const statsStore = isDirectStore ? deps : deps?.statsStore ?? null;
+  const vcStore = isDirectStore ? null : deps?.vcStore ?? null;
+
   return {
     name: 'lb',
     aliases: ['leaderboard'],
-    description: 'List message leaderboards (m for all-time, dm for daily IST)',
+    description: 'List message (m/dm) or voice (vc/dvc) leaderboards',
     guildOnly: true,
     godOnly: false,
     cooldownMs: 3000,
 
     async execute({ message, args, prefix }) {
       const subcommand = String(args[0] ?? '').trim().toLowerCase();
-      if (subcommand !== 'm' && subcommand !== 'dm') {
+      const targetStore =
+        subcommand === 'm' || subcommand === 'dm'
+          ? statsStore
+          : subcommand === 'vc' || subcommand === 'dvc'
+            ? vcStore
+            : null;
+
+      if (!targetStore) {
         const helpEmbed = createUiEmbed({
           title: 'Leaderboard Usage',
-          subtitle: 'Choose which message leaderboard to view.',
+          subtitle: 'Choose which leaderboard to view.',
           lines: [
             `${formatBadge('ALL')} \`${prefix}lb m\` - All-time message leaderboard`,
             `${formatBadge('IST')} \`${prefix}lb dm\` - Daily message leaderboard (IST)`,
+            `${formatBadge('VC')} \`${prefix}lb vc\` - All-time voice leaderboard`,
+            `${formatBadge('IST')} \`${prefix}lb dvc\` - Daily voice leaderboard (IST)`,
           ],
           footerLeft: `Prefix: ${prefix}`,
           footerRight: BOT_BRAND,
@@ -31,7 +44,7 @@ export function createLeaderboardCommand(statsStore) {
         return;
       }
 
-      const data = statsStore.getLeaderboardPage({
+      const data = targetStore.getLeaderboardPage({
         guildId: message.guildId,
         mode: subcommand,
         page: 1,

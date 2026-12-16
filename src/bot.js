@@ -18,19 +18,21 @@ function isTrackableGuildMessage(message) {
 /**
  * Instantiates and wires the Discord.js Client without immediately logging in (DI-friendly).
  */
-export function createBot({ config, logger, statsStore = null, commands, onActivated = null }) {
+export function createBot({ config, logger, statsStore = null, vcStore = null, commands, onActivated = null }) {
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.DirectMessages,
       GatewayIntentBits.MessageContent,
+      GatewayIntentBits.GuildVoiceStates,
     ],
     partials: [Partials.Channel],
     allowedMentions: { parse: [], repliedUser: false },
   });
 
-  const commandList = commands ?? (statsStore ? createCommands(statsStore) : allCommands);
+  const commandList =
+    commands ?? (statsStore || vcStore ? createCommands({ statsStore, vcStore, logger }) : allCommands);
   const registry = createCommandRegistry(commandList);
   const dispatch = createDispatcher({
     prefix: config.prefix,
@@ -38,13 +40,21 @@ export function createBot({ config, logger, statsStore = null, commands, onActiv
     registry,
     logger,
   });
-  const handlePagination = statsStore ? createPaginationHandler({ statsStore, logger }) : null;
+  const handlePagination =
+    statsStore || vcStore ? createPaginationHandler({ statsStore, vcStore, logger }) : null;
   let shuttingDown = false;
   client.markShuttingDown = () => {
     shuttingDown = true;
   };
 
   client.once(Events.ClientReady, (readyClient) => {
+    if (vcStore) {
+      try {
+        vcStore.reconcileReadyGuilds(readyClient.guilds?.cache?.values?.() ?? []);
+      } catch (err) {
+        logger.error({ event: 'vc_reconcile_failed', err });
+      }
+    }
     const commandNames = registry.list().map((cmd) => cmd.name);
     logger.info({
       event: 'bot_ready',
@@ -92,6 +102,19 @@ export function createBot({ config, logger, statsStore = null, commands, onActiv
         err,
       });
     });
+  });
+
+  client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+    if (shuttingDown || !vcStore) return;
+    try {
+      vcStore.handleVoiceStateUpdate(oldState, newState);
+    } catch (err) {
+      logger.error({
+        event: 'vc_record_failed',
+        guildId: (newState ?? oldState)?.guild?.id ?? 'unknown',
+        err,
+      });
+    }
   });
 
   client.on(Events.ShardResume, (id, replayedEvents) => {

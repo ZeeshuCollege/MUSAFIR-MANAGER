@@ -1,22 +1,8 @@
 import { getIstDayKey } from '../utils/istTime.js';
+import { assertSnowflake, clampInt } from '../utils/validation.js';
 
-const SNOWFLAKE_RE = /^\d{17,20}$/;
 const VALID_MODES = new Set(['m', 'dm']);
 const MAX_DEDUP_IDS = 5000;
-
-function assertSnowflake(value, fieldName) {
-  const s = String(value ?? '');
-  if (!SNOWFLAKE_RE.test(s)) {
-    throw new Error(`Invalid Snowflake identifier for ${fieldName}`);
-  }
-  return s;
-}
-
-function clampInt(value, min, max, fallback) {
-  const num = Number.parseInt(String(value ?? ''), 10);
-  if (!Number.isFinite(num)) return fallback;
-  return Math.min(max, Math.max(min, num));
-}
 
 /**
  * Parameterized, guild-scoped SQLite store for all-time and daily (IST) message counts.

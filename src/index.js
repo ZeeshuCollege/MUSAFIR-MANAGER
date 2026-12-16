@@ -2,6 +2,7 @@ import { loadConfig } from './config/env.js';
 import { createLogger, formatActivationBanner, sanitizeSecretText } from './utils/logger.js';
 import { openDatabase } from './db/database.js';
 import { createStatsStore } from './db/statsStore.js';
+import { createVcStore } from './db/vcStore.js';
 import { createBot } from './bot.js';
 
 function main() {
@@ -22,10 +23,12 @@ function main() {
 
   const db = openDatabase(config.dbPath);
   const statsStore = createStatsStore(db);
+  const vcStore = createVcStore(db);
   const client = createBot({
     config,
     logger,
     statsStore,
+    vcStore,
     onActivated: (info) => {
       process.stdout.write(formatActivationBanner(info));
     },
@@ -36,6 +39,11 @@ function main() {
     if (closing) return;
     closing = true;
     client.markShuttingDown();
+    try {
+      vcStore.flushAllActive({ closeSessions: true });
+    } catch (err) {
+      logger.error({ event: 'vc_flush_error', err });
+    }
     logger.info({ event: 'bot_shutdown', signal });
     try {
       await client.destroy();

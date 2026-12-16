@@ -25,6 +25,52 @@ CREATE TABLE IF NOT EXISTS guild_user_daily (
 
 CREATE INDEX IF NOT EXISTS idx_daily_guild_day_rank
   ON guild_user_daily (guild_id, day_ist, message_count DESC, user_id ASC);
+
+CREATE TABLE IF NOT EXISTS guild_vc_totals (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  vc_ms INTEGER NOT NULL DEFAULT 0 CHECK (vc_ms >= 0),
+  mute_ms INTEGER NOT NULL DEFAULT 0 CHECK (mute_ms >= 0),
+  deaf_ms INTEGER NOT NULL DEFAULT 0 CHECK (deaf_ms >= 0),
+  stream_ms INTEGER NOT NULL DEFAULT 0 CHECK (stream_ms >= 0),
+  video_ms INTEGER NOT NULL DEFAULT 0 CHECK (video_ms >= 0),
+  sessions INTEGER NOT NULL DEFAULT 0 CHECK (sessions >= 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (guild_id, user_id)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_vc_totals_rank
+  ON guild_vc_totals (guild_id, vc_ms DESC, user_id ASC);
+
+CREATE TABLE IF NOT EXISTS guild_vc_daily (
+  guild_id TEXT NOT NULL,
+  day_ist TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  vc_ms INTEGER NOT NULL DEFAULT 0 CHECK (vc_ms >= 0),
+  mute_ms INTEGER NOT NULL DEFAULT 0 CHECK (mute_ms >= 0),
+  deaf_ms INTEGER NOT NULL DEFAULT 0 CHECK (deaf_ms >= 0),
+  stream_ms INTEGER NOT NULL DEFAULT 0 CHECK (stream_ms >= 0),
+  video_ms INTEGER NOT NULL DEFAULT 0 CHECK (video_ms >= 0),
+  sessions INTEGER NOT NULL DEFAULT 0 CHECK (sessions >= 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (guild_id, day_ist, user_id)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_vc_daily_rank
+  ON guild_vc_daily (guild_id, day_ist, vc_ms DESC, user_id ASC);
+
+CREATE TABLE IF NOT EXISTS guild_vc_active_sessions (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  segment_start_ms INTEGER NOT NULL CHECK (segment_start_ms >= 0),
+  is_muted INTEGER NOT NULL DEFAULT 0 CHECK (is_muted IN (0, 1)),
+  is_deafened INTEGER NOT NULL DEFAULT 0 CHECK (is_deafened IN (0, 1)),
+  is_streaming INTEGER NOT NULL DEFAULT 0 CHECK (is_streaming IN (0, 1)),
+  is_video INTEGER NOT NULL DEFAULT 0 CHECK (is_video IN (0, 1)),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (guild_id, user_id)
+) STRICT;
 `;
 
 /**

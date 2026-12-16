@@ -1,7 +1,7 @@
 # Threat Model — Musafir Event Manager Bot
 
-**Baseline ASVS Level:** Level 2 (authenticated Discord community server/guild operations, privileged `GOD_IDS` controls, SQLite message telemetry, event/giveaway readiness)  
-**Scope:** Core bot runtime, configuration loader (`DISCORD_TOKEN`, `GOD_IDS`, prefix `,`), SQLite stats store (`node:sqlite`), IST daily windowing (`Asia/Kolkata`), Discord Gateway message prefix parser, interactive pagination buttons, Rose Purple UI builders, structured logger, rate limiting, and commands (`ping`, `m`, `lb m`, `lb dm`).
+**Baseline ASVS Level:** Level 2 (authenticated Discord community server/guild operations, privileged `GOD_IDS` controls, channel moderation, SQLite message & voice telemetry, event/giveaway readiness)  
+**Scope:** Core bot runtime, configuration loader (`DISCORD_TOKEN`, `GOD_IDS`, prefix `,`), SQLite message & voice telemetry (`node:sqlite`), IST daily windowing (`Asia/Kolkata`), Discord Gateway prefix/voice listeners, channel moderation (`lock`/`unlock`), interactive pagination buttons, Rose Purple UI builders, structured logger, rate limiting, and commands (`ping`, `m`, `lb m`, `lb dm`, `vc`, `lb vc`, `lb dvc`, `lock`, `unlock`).
 
 ---
 
@@ -10,58 +10,66 @@
 | Asset | Sensitivity / Impact if Compromised | Location / Flow | Owner |
 |---|---|---|---|
 | `DISCORD_TOKEN` | Critical — full impersonation of the bot across all guilds | `.env` -> startup config loader -> Discord `Client` | Bot Owner |
-| `GOD_IDS` Privilege List | High — bypasses prefix requirement & gates future God-tier commands | `.env` -> validated `Set<string>` -> prefix dispatcher & authz guard | Bot Owner |
-| Guild Message Telemetry (`musafir.sqlite`) | Medium — per-guild message counts (`guild_id`, `user_id`, `day_ist`); cross-guild leakage breaks tenant privacy | `messageCreate` -> `statsStore` -> `m` / `lb` commands & pagination buttons | Runtime / Bot Ops |
-| Bot Availability & Gateway Quota | Medium/High — command spam, button floods, or SQLite lock contention degrade responsiveness | `messageCreate` / `interactionCreate` -> rate limiter -> DB / REST reply | Runtime / Bot Ops |
-| Error / Runtime Telemetry | Medium — stack traces or unredacted errors could leak paths or secrets | Command runner -> structured JSON logger -> stderr/stdout | Runtime / Bot Ops |
+| `GOD_IDS` Privilege List | High — bypasses prefix requirement & gates privileged controls | `.env` -> validated `Set<string>` -> prefix dispatcher & authz guard | Bot Owner |
+| Guild Message & VC Telemetry (`musafir.sqlite`) | Medium — per-guild message & voice durations (`vc_ms`, `mute_ms`, `deaf_ms`, `stream_ms`, `video_ms`, `day_ist`); cross-guild leakage breaks tenant privacy | `messageCreate` / `voiceStateUpdate` -> `statsStore` / `vcStore` -> `m` / `vc` / `lb` commands & pagination buttons | Runtime / Bot Ops |
+| Channel Permission Overwrites (`lock`/`unlock`) | High — unauthorized channel locks/unlocks disrupt community communication or open restricted channels | `messageCreate` -> `dispatcher` -> `channelLock` -> Discord `permissionOverwrites.edit` | Guild Admins / Bot Ops |
+| Bot Availability & Gateway Quota | Medium/High — command spam, button floods, or SQLite lock contention degrade responsiveness | `messageCreate` / `interactionCreate` / `voiceStateUpdate` -> rate limiter -> DB / REST reply | Runtime / Bot Ops |
+| Error / Runtime Telemetry | Medium — stack traces or unredacted errors could leak paths or secrets | Command runner -> structured JSON logger -> gitignored `logs/bot.log` | Runtime / Bot Ops |
 
 ## 2. Actors × Authority Matrix
 
 | Actor | Trust Basis | Allowed Authority | Explicitly Denied |
 |---|---|---|---|
-| **God User (`GOD_IDS`)** | Server-side `message.author.id` in validated `GOD_IDS` set (non-bot, non-webhook) | Trigger prefix commands both with `,` and without `,` (`ping`, `m`, `m <user>`, `lb m`, `lb dm`); subject to safety & rate guards | Spoofing via webhooks/bots; cross-guild DB access; modifying other users' pagination controls unless authorized |
-| **Regular Discord Member** | Non-bot, non-webhook `message.author` outside `GOD_IDS` | Invoke public `,`-prefixed commands (`,ping`, `,m`, `,m <user>`, `,lb m`, `,lb dm`); interact with own pagination buttons | Prefixless command bypass; `godOnly` / admin commands; cross-guild stats queries; hijacking another user's pagination buttons |
-| **Bots / Webhooks / System Messages** | `author.bot === true` or `webhookId !== null` or `system === true` | None (ignored before parsing & message counting) | All command execution, prefixless triggers, and message count increments |
+| **God User (`GOD_IDS`)** | Server-side `message.author.id` in validated `GOD_IDS` set (non-bot, non-webhook) | Trigger prefix commands both with `,` and without `,` (`ping`, `m`, `vc`, `lb`, `lock`, `unlock`); bypass channel/member perms safely inside guild; subject to safety & rate guards | Spoofing via webhooks/bots; cross-guild DB/channel access; locking non-overwritable DM/threads; modifying other users' pagination controls |
+| **Guild Moderator (`ManageChannels`)** | Non-bot, non-webhook `message.member` holding guild & channel `ManageChannels` permission | Invoke `,lock` and `,unlock` on guild channels they can manage (plus member commands) | Prefixless bypass; locking channels where they lack channel-level `ManageChannels`; locking channels in other guilds |
+| **Regular Discord Member** | Non-bot, non-webhook `message.author` outside `GOD_IDS` | Invoke public `,`-prefixed commands (`,ping`, `,m`, `,vc`, `,lb m`, `,lb dm`, `,lb vc`, `,lb dvc`); interact with own pagination buttons | Prefixless command bypass; `,lock`/`,unlock`; cross-guild stats queries; hijacking another user's pagination buttons |
+| **Bots / Webhooks / System Messages** | `author.bot === true` or `webhookId !== null` or `system === true` | None (ignored before parsing, message counting, and VC tracking) | All command execution, prefixless triggers, message counts, and VC duration accrual |
 
 ## 3. Data Flows & Trust Boundaries
 
 1. **Startup Config Boundary (`.env` / `process.env` -> `src/config/env.js`)**
-   - Reads `DISCORD_TOKEN`, `GOD_IDS`, `DB_PATH` (optional validated path under project/data), `LOG_LEVEL`; freezes immutable config (`Object.freeze`) and never echoes secrets.
+   - Reads `DISCORD_TOKEN`, `GOD_IDS`, `DB_PATH`, `LOG_FILE`, `LOG_LEVEL`; enforces workspace root containment on paths, freezes immutable config (`Object.freeze`), and never echoes secrets.
 2. **Discord Gateway Untrusted Input Boundary (`messageCreate` -> counter + `src/core/parser.js` -> `src/core/dispatcher.js`)**
-   - Drops bots, webhooks, system messages, DMs (for guild-only stats/leaderboard commands), oversized payloads (`> 2000` chars), and malformed tokens; resolves commands via `Map`.
+   - Drops bots, webhooks, system messages, DMs (for guild-only stats/leaderboard/moderation commands), oversized payloads (`> 2000` chars), and malformed tokens; resolves commands via `Map`.
 3. **Interactive Component Boundary (`interactionCreate` -> `src/interactions/paginationHandler.js`)**
-   - Parses `customId` strictly with anchored regex, verifies `interaction.guildId` and requester ownership (`interaction.user.id === ownerId`), enforces rate limits, clamps page bounds, and re-queries current guild only.
-4. **SQLite Persistence Boundary (`src/db/database.js` & `src/db/statsStore.js`)**
+   - Parses `customId` strictly with anchored regex (`lb-(m|dm|vc|dvc)`), verifies `interaction.guildId` and requester ownership (`interaction.user.id === ownerId`), enforces rate limits, clamps page bounds, and re-queries current guild only.
+4. **Voice State & Channel Moderation Boundaries (`voiceStateUpdate` -> `src/db/vcStore.js`, `lock`/`unlock` -> `src/commands/channelLock.js`)**
+   - Ignores bots in `voiceStateUpdate`, validates guild/channel overwrites and both actor (`ManageChannels`) & bot (`ManageChannels`, `ManageRoles`) permissions server-side, sets `@everyone` `SendMessages: false` (lock) or `null` inherit (unlock), flushes live active VC segments cleanly across midnight IST (`18:30Z`), and discards stale orphan crash sessions at startup so offline downtime never inflates VC stats.
+5. **SQLite Persistence Boundary (`src/db/database.js`, `src/db/statsStore.js`, `src/db/vcStore.js`)**
    - Opens local SQLite DB via built-in `node:sqlite` with `WAL`, `busy_timeout=5000`, `foreign_keys=ON`, `STRICT` tables, parameterized prepared statements only, and strict `guild_id` scoping on every query.
-5. **Discord Output & Observability Boundaries (`src/ui/embedBuilder.js`, `src/utils/logger.js`)**
-   - Enforces `allowedMentions: { parse: [], repliedUser: false }`, Rose Purple UI bounds, CRLF stripping (CWE-117), and exact/regex secret scrubbing.
+6. **Discord Output & Observability Boundaries (`src/ui/embedBuilder.js`, `src/utils/logger.js`)**
+   - Enforces `allowedMentions: { parse: [], repliedUser: false }`, Rose Purple UI bounds, CRLF stripping (CWE-117), exact/regex secret scrubbing, and quiet terminal output until `ClientReady`.
 
 ## 4. Threat Register (STRIDE → Detector Skill & Testable Acceptance Criteria)
 
 | ID | STRIDE | Threat Scenario | Severity | Detector Skill | Acceptance Criterion (Checkable) |
 |---|---|---|---|---|---|
-| **T-01** | Information Disclosure | `DISCORD_TOKEN` leaked in git history, logs, crash stack trace, or Discord reply | Critical | `secrets-scan`, `secrets-detection`, `data-exposure` | `.env` & `data/*.sqlite*` excluded by `.gitignore`; `logger` scrubs tokens; verified by unit tests & pre-push scan. |
-| **T-02** | Spoofing / Elevation | Webhook, another bot, or non-God user spoofs or triggers prefixless commands or `godOnly` ops | Critical | `auth-review`, `rbac-design` | Parser & counter drop `bot`/`webhookId`/`system`; `GOD_IDS` checked server-side on `author.id`; negative tests fail closed. |
-| **T-03** | Tampering / Injection | Command or log injection (`__proto__`, `constructor`, CRLF `\r\n`) corrupts lookup or logs | High | `injection-flaws`, `code-review-security` | `Map` registry + regex `[a-z0-9_-]{1,32}`; logs strip control chars; unit tests pass. |
+| **T-01** | Information Disclosure | `DISCORD_TOKEN` leaked in git history, logs, crash stack trace, or Discord reply | Critical | `secrets-scan`, `secrets-detection`, `data-exposure` | `.env`, `logs/`, & `data/*.sqlite*` excluded by `.gitignore`; `logger` scrubs tokens; verified by unit tests & pre-push scan. |
+| **T-02** | Spoofing / Elevation | Webhook, another bot, or non-God user spoofs or triggers prefixless commands or `godOnly` ops | Critical | `auth-review`, `rbac-design` | Parser & counters drop `bot`/`webhookId`/`system`; `GOD_IDS` checked server-side on `author.id`; negative tests fail closed. |
+| **T-03** | Tampering / Injection | Command or log injection (`__proto__`, `constructor`, CRLF `\r\n`) corrupts lookup, reason, or logs | High | `injection-flaws`, `code-review-security` | `Map` registry + regex `[a-z0-9_-]{1,32}`; logs & audit reasons strip control chars; unit tests pass. |
 | **T-04** | Denial of Service | User spams commands/buttons or floods unique IDs causing REST 429 bans or memory/DB contention | High | `api-security`, `config-hardening`, `sqlite-development` | Sliding-window rate limiter + bounded Map cardinality; SQLite WAL + `busy_timeout=5000` + `BEGIN IMMEDIATE`; pagination capped (`10`/page). |
 | **T-05** | Tampering / Info Disclosure | Mentions in leaderboard/stats ping users (`@everyone`/`<@id>`) or errors leak stack/SQL paths | High | `securability-engineering`, `data-exposure` | Replies set `allowedMentions: { parse: [], repliedUser: false }`; caught errors show generic embed + correlation ID only. |
-| **T-06** | Repudiation | Command denials, rate-limit drops, and errors cannot be traced | Medium | `observability-and-instrumentation`, `data-exposure` | Structured JSON logs include `timestamp`, `level`, `event`, `correlationId`, `guildId`, `userId`, `outcome` with secrets redacted. |
-| **T-07** | Supply Chain | Vulnerable or tampered npm dependency / unpinned lockfile | High | `dependency-audit`, `sca-audit`, `dependency-vulns` | Built-in `node:sqlite` (zero native DB packages); minimal deps pinned in `package-lock.json`; `npm audit` & `osv_scan.py` run cleanly. |
-| **T-08** | Tampering (SQLi) | Untrusted message or mention arg injects SQL into stats or leaderboard queries | Critical | `injection-flaws`, `sqlite-development` | All queries use prepared `?` bindings + `STRICT` tables; zero string interpolation in SQL; negative tests verify malicious strings rejected safely. |
-| **T-09** | Information Disclosure (Tenant Bleed) | Stats or leaderboard query exposes counts from another guild or counts DM messages | High | `auth-review`, `multi-tenant-isolation` | Every stats write & read filters `guild_id = ?` strictly; cross-guild isolation & DM exclusion covered by automated tests. |
-| **T-10** | Elevation / Tampering | Unauthorized user clicks or forges leaderboard pagination `customId` (`lb:m:next:...`) | High | `auth-review`, `flow-security` | Anchored `customId` regex + server-side `interaction.user.id === ownerId` & guild check; page clamped `1..totalPages`; non-owner click receives ephemeral denial. |
+| **T-06** | Repudiation | Command denials, moderation actions, rate-limit drops, and errors cannot be traced | Medium | `observability-and-instrumentation`, `data-exposure` | Structured JSON logs include `timestamp`, `level`, `event`, `correlationId`, `guildId`, `userId`, `outcome` in `logs/bot.log` with secrets redacted. |
+| **T-07** | Supply Chain | Vulnerable or tampered npm dependency / unpinned lockfile | High | `dependency-audit`, `sca-audit`, `dependency-vulns` | Built-in `node:sqlite` (zero native DB packages); minimal deps pinned in `package-lock.json`; `npm audit --omit=dev` runs cleanly. |
+| **T-08** | Tampering (SQLi) | Untrusted message, channel, or mention arg injects SQL into stats or leaderboard queries | Critical | `injection-flaws`, `sqlite-development` | All queries use prepared `?` bindings + `STRICT` tables; zero string interpolation in SQL; negative tests verify malicious strings rejected safely. |
+| **T-09** | Information Disclosure (Tenant Bleed) | Stats, VC telemetry, or leaderboard query exposes counts from another guild or counts DM messages | High | `auth-review`, `multi-tenant-isolation` | Every stats & VC write/read filters `guild_id = ?` strictly; cross-guild isolation & DM exclusion covered by automated tests. |
+| **T-10** | Elevation / Tampering | Unauthorized user clicks or forges leaderboard pagination `customId` (`lb-(m|dm|vc|dvc):next:...`) | High | `auth-review`, `flow-security` | Anchored `customId` regex + server-side `interaction.user.id === ownerId` & guild check; page clamped `1..totalPages`; non-owner click receives ephemeral denial. |
 | **T-11** | Integrity / Counting Skew | Bot/webhook/replayed message inflates daily IST or total message counts | Medium | `flow-security`, `sqlite-development` | Counter drops bots/webhooks/system/DMs, bounds recent `message.id` dedup set, and computes `Asia/Kolkata` (`UTC+05:30`) day boundary deterministically (`18:30Z` rollover tests pass). |
-| **T-12** | Information Disclosure / Integrity | Live `.sqlite` / `.sqlite-wal` / `.sqlite-shm` files committed to public GitHub repo | High | `secrets-scan`, `config-hardening` | `.gitignore` explicitly excludes `data/`, `*.sqlite*`, `*.db*`, WAL/SHM artifacts; pre-push verification confirms exclusion. |
+| **T-12** | Information Disclosure / Integrity | Live `.sqlite` / `.sqlite-wal` / `.sqlite-shm` or `.log` files committed to public GitHub repo | High | `secrets-scan`, `config-hardening` | `.gitignore` explicitly excludes `data/`, `logs/`, `*.log`, `*.sqlite*`, `*.db*`, WAL/SHM artifacts; pre-push verification confirms exclusion. |
+| **T-13** | Elevation / Tampering | Regular member without `ManageChannels` runs `,lock`/`,unlock` or targets another guild's channel | High | `auth-review`, `rbac-design` | Dispatcher requires `ManageChannels` for non-God users; handler re-checks target `guildId`, channel `ManageChannels`, and non-thread `permissionOverwrites`; negative tests fail closed. |
+| **T-14** | Elevation / Denial | `,unlock` explicitly grants `SendMessages: true` (overriding restricted category/muted setups) or crashes on missing bot permissions (`50013`) | High | `auth-review`, `flow-security` | `lock` sets `{ SendMessages: false }`; `unlock` resets `{ SendMessages: null }` (inherit); bot permission check & sanitized `50013` handler fail cleanly without stack traces. |
+| **T-15** | Integrity / Time Skew | Bot accounts, offline crash downtime, mute/deaf transitions, or IST midnight crossover corrupt `vc_ms`/`mute_ms`/`deaf_ms` | Medium | `flow-security`, `sqlite-development` | Bots ignored; mute/deaf/stream/video segments flush accurately on state transitions & live queries; `splitIntervalByIstDay` splits intervals across `18:30Z`; orphan crash sessions discarded on startup. |
 
 ## 5. Pre-Seeded Actor × Surface Coverage Matrix (Audit Contract)
 
-| Surface ↓ · Actor → | Bot / Webhook | Regular Member | God User (`GOD_IDS`) | Bot Runtime |
-|---|---|---|---|---|
-| `.env` / Startup Config | N/A | N/A | N/A | ⬜ |
-| Prefix Parser & Bypass (`messageCreate`) | ⬜ | ⬜ | ⬜ | N/A |
-| Message Counter & IST Windowing | ⬜ | ⬜ | ⬜ | ⬜ |
-| SQLite Stats Store (`node:sqlite`) | N/A | ⬜ | ⬜ | ⬜ |
-| `m` / `m <user>` & `lb m` / `lb dm` | N/A | ⬜ | ⬜ | ⬜ |
-| Pagination Buttons (`interactionCreate`) | N/A | ⬜ | ⬜ | ⬜ |
-| Rate Limiter & Error Handling | N/A | ⬜ | ⬜ | ⬜ |
-| Structured Logs & Telemetry | N/A | N/A | N/A | ⬜ |
+| Surface ↓ · Actor → | Bot / Webhook | Regular Member | Guild Moderator | God User (`GOD_IDS`) | Bot Runtime |
+|---|---|---|---|---|---|
+| `.env` / Startup Config | N/A | N/A | N/A | N/A | ⬜ |
+| Prefix Parser & Bypass (`messageCreate`) | ⬜ | ⬜ | ⬜ | ⬜ | N/A |
+| Message & VC Counters + IST Windowing | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
+| SQLite Stores (`statsStore` & `vcStore`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
+| `lock` & `unlock` Channel Moderation | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
+| `m`, `vc` & `lb m`/`dm`/`vc`/`dvc` | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
+| Pagination Buttons (`interactionCreate`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
+| Rate Limiter & Error Handling | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
+| Structured Logs & Quiet Terminal | N/A | N/A | N/A | N/A | ⬜ |
