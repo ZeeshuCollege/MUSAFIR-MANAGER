@@ -1,0 +1,97 @@
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
+import { BOT_BRAND, COLORS } from './theme.js';
+
+const MAX_TITLE = 256;
+const MAX_DESCRIPTION = 4096;
+const MAX_FOOTER = 2048;
+
+function clip(text, max) {
+  const str = String(text ?? '');
+  return str.length > max ? `${str.slice(0, max - 3)}...` : str;
+}
+
+/**
+ * Builds a Rose Purple UI embed matching the reference layout:
+ * bold title, concise subtitle, compact left-badged markdown lines, and pipe-separated footer.
+ */
+export function createUiEmbed({
+  title,
+  subtitle = '',
+  lines = [],
+  footerLeft = '',
+  footerRight = BOT_BRAND,
+  color = COLORS.ROSE_PURPLE,
+}) {
+  const embed = new EmbedBuilder().setColor(color);
+
+  if (title) {
+    embed.setTitle(clip(title, MAX_TITLE));
+  }
+
+  const blocks = [];
+  if (subtitle) blocks.push(subtitle);
+  if (lines.length > 0) blocks.push(lines.join('\n'));
+  if (blocks.length > 0) {
+    embed.setDescription(clip(blocks.join('\n\n'), MAX_DESCRIPTION));
+  }
+
+  const footerText = [footerLeft, footerRight].filter(Boolean).join(' | ');
+  if (footerText) {
+    embed.setFooter({ text: clip(footerText, MAX_FOOTER) });
+  }
+
+  return embed;
+}
+
+/**
+ * Reusable Secondary-style pagination bar for multi-page event & leaderboard embeds.
+ * Encodes owning user ID in customId so component handlers can verify actor identity server-side.
+ */
+export function createPaginationRow({ namespace, ownerId, page, totalPages }) {
+  const safeNs = String(namespace).replace(/[^a-z0-9_-]/gi, '').slice(0, 16) || 'page';
+  const safeOwner = String(ownerId).replace(/\D/g, '').slice(0, 20) || '0';
+  const onFirst = page <= 1;
+  const onLast = page >= totalPages;
+
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${safeNs}:first:${safeOwner}:${page}`)
+      .setLabel('<<')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(onFirst),
+    new ButtonBuilder()
+      .setCustomId(`${safeNs}:prev:${safeOwner}:${page}`)
+      .setLabel('<')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(onFirst),
+    new ButtonBuilder()
+      .setCustomId(`${safeNs}:close:${safeOwner}:${page}`)
+      .setLabel('X')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`${safeNs}:next:${safeOwner}:${page}`)
+      .setLabel('>')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(onLast),
+    new ButtonBuilder()
+      .setCustomId(`${safeNs}:last:${safeOwner}:${page}`)
+      .setLabel('>>')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(onLast)
+  );
+}
+
+/**
+ * Ensures Discord replies never trigger accidental mass/role/user mentions (ASVS V13).
+ */
+export function buildSafeReplyPayload({ content, embeds = [], components = [] }) {
+  const payload = {
+    embeds,
+    components,
+    allowedMentions: { parse: [], repliedUser: false },
+  };
+  if (content !== undefined) {
+    payload.content = content;
+  }
+  return payload;
+}

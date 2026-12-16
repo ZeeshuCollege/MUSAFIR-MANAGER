@@ -1,0 +1,30 @@
+export const BOT_BRAND = 'Musafir Manager';
+
+export const COLORS = Object.freeze({
+  ROSE_PURPLE: 0xb56597,
+  ROSE_ERROR: 0xc94a6a,
+});
+
+export function formatBadge(label) {
+  return `\`${String(label).slice(0, 12)}\``;
+}
+
+export function formatMetricRow(badge, label, value, unit = '') {
+  const unitSuffix = unit ? ` ${unit}` : '';
+  return `${formatBadge(badge)} **${label}** - **${value}**${unitSuffix}`;
+}
+
+export function formatUptime(uptimeMs) {
+  const totalSeconds = Math.max(0, Math.floor((Number(uptimeMs) || 0) / 1000));
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  const parts = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (minutes > 0 || hours > 0 || days > 0) parts.push(`${minutes}m`);
+  parts.push(`${seconds}s`);
+  return parts.join(' ');
+}

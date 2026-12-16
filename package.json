@@ -1,0 +1,19 @@
+{
+  "name": "musafir-event-manager",
+  "version": "0.1.0",
+  "description": "Discord Event Management Bot with prefix command engine and Rose Purple UI",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=20.12.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10"
+  }
+}
