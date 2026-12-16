@@ -3,6 +3,7 @@ import { assertSnowflake, clampInt } from '../utils/validation.js';
 import { drawCsprngWinners } from './giveawayStore.js';
 
 export const MAX_LOTTERY_POSITION = 50;
+export const MAX_REMINDER_RECIPIENTS = 500;
 
 /**
  * Formats integer positions as English ordinals (1 -> 1st, 2 -> 2nd, 11 -> 11th).
@@ -31,6 +32,7 @@ function mapLotteryRow(row, ticketCount = 0, winnerCount = 0) {
     id: row.id,
     guildId: row.guild_id,
     channelId: row.channel_id,
+    vcChannelId: row.vc_channel_id ?? null,
     hostId: row.host_id,
     status: row.status,
     startedAtMs: Number(row.started_at_ms),
@@ -74,8 +76,21 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
     SELECT * FROM guild_lotteries WHERE guild_id = ? ORDER BY started_at_ms DESC LIMIT 1
   `);
   const insertLotteryStmt = db.prepare(`
-    INSERT INTO guild_lotteries (id, guild_id, channel_id, host_id, status, started_at_ms, created_at, updated_at)
-    VALUES (?, ?, ?, ?, 'active', ?, ?, ?)
+    INSERT INTO guild_lotteries (id, guild_id, channel_id, vc_channel_id, host_id, status, started_at_ms, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)
+  `);
+  const getVcSettingStmt = db.prepare(`SELECT vc_channel_id FROM guild_lottery_settings WHERE guild_id = ?`);
+  const upsertVcSettingStmt = db.prepare(`
+    INSERT INTO guild_lottery_settings (guild_id, vc_channel_id, updated_by, updated_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT (guild_id)
+    DO UPDATE SET vc_channel_id = excluded.vc_channel_id, updated_by = excluded.updated_by, updated_at = excluded.updated_at
+  `);
+  const updateLotteryVcStmt = db.prepare(`
+    UPDATE guild_lotteries SET vc_channel_id = ?, updated_at = ? WHERE id = ? AND guild_id = ?
+  `);
+  const listRecipientsStmt = db.prepare(`
+    SELECT DISTINCT user_id FROM guild_lottery_tickets WHERE lottery_id = ? ORDER BY ticket_number ASC LIMIT ?
   `);
   const endLotteryStmt = db.prepare(`
     UPDATE guild_lotteries SET status = 'ended', ended_at_ms = ?, updated_at = ?
@@ -166,10 +181,49 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
         if (getActiveStmt.get(gId)) {
           return { ok: false, reason: 'already_active' };
         }
-        insertLotteryStmt.run(lotteryId, gId, cId, hId, nowMs, isoNow, isoNow);
+        const presetVc = getVcSettingStmt.get(gId)?.vc_channel_id ?? null;
+        insertLotteryStmt.run(lotteryId, gId, cId, presetVc, hId, nowMs, isoNow, isoNow);
         const created = getActiveStmt.get(gId);
         return { ok: true, lottery: mapLotteryRow(created, 0, 0) };
       });
+    },
+
+    setRequiredVcChannel({ guildId, channelId, actorId }) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const cId = assertSnowflake(channelId, 'channelId');
+      const aId = assertSnowflake(actorId, 'actorId');
+      const isoNow = new Date(nowFn()).toISOString();
+
+      return runInTransaction(() => {
+        upsertVcSettingStmt.run(gId, cId, aId, isoNow);
+        const latest = getActiveStmt.get(gId) ?? getLatestStmt.get(gId);
+        if (latest) {
+          updateLotteryVcStmt.run(cId, isoNow, latest.id, gId);
+        }
+        return { guildId: gId, vcChannelId: cId, lotteryId: latest?.id ?? null };
+      });
+    },
+
+    getRequiredVcChannel(guildId) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const latest = getActiveStmt.get(gId) ?? getLatestStmt.get(gId);
+      return latest?.vc_channel_id ?? getVcSettingStmt.get(gId)?.vc_channel_id ?? null;
+    },
+
+    listTicketRecipients(guildId) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const lottery = getActiveStmt.get(gId) ?? getLatestStmt.get(gId);
+      if (!lottery) return { lottery: null, userIds: [], requiredVcChannelId: null };
+      const requiredVcChannelId =
+        lottery.vc_channel_id ?? getVcSettingStmt.get(gId)?.vc_channel_id ?? null;
+      const userIds = listRecipientsStmt
+        .all(lottery.id, MAX_REMINDER_RECIPIENTS)
+        .map((r) => r.user_id);
+      return {
+        lottery: mapLotteryRow(lottery, countTicketsStmt.get(lottery.id).cnt, countWinnersStmt.get(lottery.id).cnt),
+        userIds,
+        requiredVcChannelId,
+      };
     },
 
     endLottery({ guildId }) {
@@ -245,6 +299,9 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
         const lottery = getLatestStmt.get(gId);
         if (!lottery) return { ok: false, reason: 'no_lottery' };
 
+        const requiredVc = lottery.vc_channel_id ?? getVcSettingStmt.get(gId)?.vc_channel_id ?? null;
+        if (!requiredVc) return { ok: false, reason: 'vc_not_set' };
+
         const existingWinner = getWinnerByPosStmt.get(lottery.id, pos);
         if (existingWinner) {
           return { ok: false, reason: 'already_drawn', existingWinner: mapWinnerRow(existingWinner) };
@@ -259,6 +316,7 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
 
         return {
           ok: true,
+          requiredVcChannelId: requiredVc,
           lottery: mapLotteryRow(lottery, countTicketsStmt.get(lottery.id).cnt, countWinnersStmt.get(lottery.id).cnt),
           winner: mapWinnerRow(getWinnerByPosStmt.get(lottery.id, pos)),
         };
@@ -275,6 +333,9 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
         const lottery = getLatestStmt.get(gId);
         if (!lottery) return { ok: false, reason: 'no_lottery' };
 
+        const requiredVc = lottery.vc_channel_id ?? getVcSettingStmt.get(gId)?.vc_channel_id ?? null;
+        if (!requiredVc) return { ok: false, reason: 'vc_not_set' };
+
         const prevWinner = getWinnerByPosStmt.get(lottery.id, pos);
         if (!prevWinner) return { ok: false, reason: 'not_drawn' };
 
@@ -287,6 +348,7 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
 
         return {
           ok: true,
+          requiredVcChannelId: requiredVc,
           lottery: mapLotteryRow(lottery, countTicketsStmt.get(lottery.id).cnt, countWinnersStmt.get(lottery.id).cnt),
           previousWinner: mapWinnerRow(prevWinner),
           winner: mapWinnerRow(getWinnerByPosStmt.get(lottery.id, pos)),

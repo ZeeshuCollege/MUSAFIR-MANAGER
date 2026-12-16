@@ -62,7 +62,7 @@ export function createBot({
       ? createPaginationHandler({ statsStore, vcStore, lotteryStore, logger })
       : null;
   const handleLotteryConfirm = lotteryStore
-    ? createLotteryConfirmHandler({ lotteryStore, pendingConfirms, godIds: config.godIds, logger })
+    ? createLotteryConfirmHandler({ lotteryStore, pendingConfirms, godIds: config.godIds, client, logger })
     : null;
   const giveawayReactions = giveawayStore ? createGiveawayReactionHandler({ giveawayStore, logger }) : null;
   const giveawayScheduler = giveawayStore

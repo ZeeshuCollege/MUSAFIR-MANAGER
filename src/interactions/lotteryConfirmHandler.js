@@ -1,6 +1,7 @@
 import { MessageFlags, PermissionFlagsBits } from 'discord.js';
 import { BOT_BRAND, COLORS } from '../ui/theme.js';
 import { createUiEmbed } from '../ui/embedBuilder.js';
+import { buildLotteryReminderPayload } from '../ui/lotteryView.js';
 
 const LOT_CONFIRM_RE = /^lot:confirm:(yes|no):([a-f0-9-]{8,64})$/i;
 
@@ -13,16 +14,24 @@ function canManageLottery(interaction, godIds) {
   );
 }
 
+function getCancelledTitle(action) {
+  if (action === 'start') return 'Lottery Start Cancelled';
+  if (action === 'end') return 'Lottery End Cancelled';
+  return 'Lottery Reminder Cancelled';
+}
+
 /**
  * Handles `lot:confirm:(yes|no):<id>` interactions with actor verification, live permission
- * checks (anti-TOCTOU), TTL expiration, and single-use atomic consumption.
+ * checks (anti-TOCTOU), TTL expiration, paced reminder DM dispatch, and single-use consumption.
  */
 export function createLotteryConfirmHandler({
   lotteryStore,
   pendingConfirms,
   godIds,
+  client = null,
   logger = null,
   nowFn = () => Date.now(),
+  delayFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
   return async function handleLotteryConfirm(interaction) {
     if (!interaction?.isButton?.()) return;
@@ -72,7 +81,7 @@ export function createLotteryConfirmHandler({
 
     if (choice === 'no') {
       const cancelEmbed = createUiEmbed({
-        title: pending.action === 'start' ? 'Lottery Start Cancelled' : 'Lottery End Cancelled',
+        title: getCancelledTitle(pending.action),
         subtitle: 'No changes were made.',
         footerRight: BOT_BRAND,
         color: COLORS.ROSE_PURPLE,
@@ -115,6 +124,81 @@ export function createLotteryConfirmHandler({
         color: COLORS.ROSE_PURPLE,
       });
       await interaction.update({ embeds: [startedEmbed], components: [] });
+      return;
+    }
+
+    if (pending.action === 'reminder') {
+      const recipientData = lotteryStore.listTicketRecipients(pending.guildId);
+      if (!recipientData.lottery || recipientData.userIds.length === 0) {
+        const emptyEmbed = createUiEmbed({
+          title: 'No Ticket Holders',
+          subtitle: 'No ticket holders are registered for reminders.',
+          footerRight: BOT_BRAND,
+          color: COLORS.ROSE_ERROR,
+        });
+        await interaction.update({ embeds: [emptyEmbed], components: [] });
+        return;
+      }
+
+      const supportsEditReply = typeof interaction.editReply === 'function';
+      if (supportsEditReply) {
+        const progressEmbed = createUiEmbed({
+          title: '⏳ Sending Lottery Reminders',
+          subtitle: `Delivering DMs to **${recipientData.userIds.length}** ticket holder(s)...`,
+          footerRight: BOT_BRAND,
+          color: COLORS.ROSE_PURPLE,
+        });
+        await interaction.update({ embeds: [progressEmbed], components: [] });
+      }
+
+      const dmPayload = buildLotteryReminderPayload({
+        guildId: pending.guildId,
+        guildName: interaction.guild?.name ?? pending.guildName ?? 'this server',
+        vcChannelId: recipientData.requiredVcChannelId,
+      });
+
+      const userResolver = client ?? interaction.client;
+      let deliveredCount = 0;
+      let failedCount = 0;
+
+      for (let i = 0; i < recipientData.userIds.length; i++) {
+        const targetId = recipientData.userIds[i];
+        try {
+          const user = await userResolver?.users?.fetch?.(targetId);
+          if (!user || typeof user.send !== 'function') {
+            failedCount += 1;
+          } else {
+            await user.send(dmPayload);
+            deliveredCount += 1;
+          }
+        } catch {
+          failedCount += 1;
+        }
+        if (i < recipientData.userIds.length - 1) {
+          await delayFn(100);
+        }
+      }
+
+      logger?.info({
+        event: 'lottery_reminder_sent',
+        guildId: pending.guildId,
+        lotteryId: recipientData.lottery.id,
+        actorId: pending.actorId,
+        deliveredCount,
+        failedCount,
+      });
+
+      const summaryEmbed = createUiEmbed({
+        title: '📬 Lottery Reminder Sent',
+        subtitle: `Delivered: **${deliveredCount}** · Closed / Failed DMs: **${failedCount}**`,
+        footerRight: BOT_BRAND,
+        color: COLORS.ROSE_PURPLE,
+      });
+      if (supportsEditReply) {
+        await interaction.editReply({ embeds: [summaryEmbed], components: [] });
+      } else {
+        await interaction.update({ embeds: [summaryEmbed], components: [] });
+      }
       return;
     }
 

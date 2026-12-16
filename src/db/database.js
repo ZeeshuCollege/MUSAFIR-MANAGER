@@ -111,11 +111,19 @@ CREATE TABLE IF NOT EXISTS guild_lotteries (
   id TEXT NOT NULL PRIMARY KEY,
   guild_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,
+  vc_channel_id TEXT,
   host_id TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
   started_at_ms INTEGER NOT NULL CHECK (started_at_ms > 0),
   ended_at_ms INTEGER,
   created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS guild_lottery_settings (
+  guild_id TEXT NOT NULL PRIMARY KEY,
+  vc_channel_id TEXT NOT NULL,
+  updated_by TEXT NOT NULL,
   updated_at TEXT NOT NULL
 ) STRICT;
 
@@ -191,6 +199,7 @@ export function openDatabase(dbPath = ':memory:') {
       ['is_afk', 'is_afk INTEGER NOT NULL DEFAULT 0 CHECK (is_afk IN (0, 1))'],
     ]);
     ensureColumns(db, 'guild_giveaways', [['banner_url', 'banner_url TEXT']]);
+    ensureColumns(db, 'guild_lotteries', [['vc_channel_id', 'vc_channel_id TEXT']]);
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');

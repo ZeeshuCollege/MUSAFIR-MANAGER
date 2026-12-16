@@ -65,6 +65,7 @@
 | **T-19** | Elevation / Replay | Unauthorized user clicks `Yes`/`No` on `start`/`end` confirmation, stale mod clicks after demotion, or replay creates duplicate active lotteries | High | `auth-review`, `flow-security` | Pending confirmation (`confirmId`) verifies `actorId === user.id`, `guildId`, live `ManageGuild`/`ManageEvents`/`GOD_IDS`, and single-use consumption; SQLite partial unique index `WHERE status = 'active'` enforces `<= 1` active lottery per guild. |
 | **T-20** | Tampering / Info Exposure | Double-claim race condition (`TOCTOU`), public ticket leak, unauthorized thread member invites, or phantom registration when DM & thread both fail | High | `flow-security`, `data-exposure`, `sqlite-development` | Sequential ticket allocated inside `BEGIN IMMEDIATE` with `PK(lottery_id, user_id)`; private fallback threads set `PrivateThread` + `invitable: false` under lottery channel and add only target user; failed DM+thread rolls back ticket row & omits `✅` reaction. |
 | **T-21** | Tampering / Unfair Draw | Weak RNG, duplicate user winning multiple positions, overwriting drawn position without `reroll`, or rerolling undrawn position | Critical | `flow-security`, `crypto-review`, `sqlite-development` | Draws use `crypto.randomInt`; `PK(lottery_id, position)` + `UNIQUE(lottery_id, user_id)` enforce 1 win per user & position; `draw` rejects already-drawn positions; `reroll` rejects undrawn positions & excludes current winners. |
+| **T-22** | Elevation / Amplification (F9) | Regular user alters lottery VC (`vc set`) or triggers mass reminder DMs (`reminder`), or confirmation replay floods members with 429 bans | High | `flow-security`, `auth-review`, `api-security` | `vc set` & `reminder` require `ManageGuild`/`ManageEvents`/`GOD_IDS`; `vc set` restricts to guild voice/stage channels; `draw`/`reroll` fail closed unless VC/stage channel set; `reminder` requires single-use confirm + deduplicated paced DM batch (`<= 500` recipients). |
 
 ## 5. Pre-Seeded Actor × Surface Coverage Matrix (Audit Contract)
 
@@ -76,7 +77,7 @@
 | SQLite Stores (`statsStore`, `vcStore`, `giveawayStore`, `lotteryStore`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | `lock` & `unlock` Channel Moderation | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
 | `gstart`, `greroll` & Giveaway Reactions (`🎁`) | 🟢 Dropped (`src/events/giveawayReactionHandler.js`) | 🟢 Commands denied (`ManageGuild`/`ManageEvents`); `🎁` reaction adds/removes entry once per active GW | 🟢 Authorized to `gstart`/`greroll` (`src/commands/giveaway.js`) | 🟢 Authorized inside guild (`GOD_IDS`) | 🟢 CSPRNG `crypto.randomInt` draws (`src/db/giveawayStore.js`), atomic `status='active'` finalize & un-react guard, $O(n)$ duration `[1s, 30d]`, `Partials.Reaction`/`Message` support (`src/bot.js`), winner-only `allowedMentions` |
-| Lottery (`start`/`end`/`claim`/`draw`/`reroll`/`list`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
+| Lottery (`start`/`end`/`claim`/`vc set`/`reminder`/`draw`/`reroll`/`list`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
 | `m`, `vc` & `lb m`/`dm`/`vc`/`dvc` | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | Pagination Buttons (`interactionCreate`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | Rate Limiter & Error Handling | N/A | ⬜ | ⬜ | ⬜ | ⬜ |

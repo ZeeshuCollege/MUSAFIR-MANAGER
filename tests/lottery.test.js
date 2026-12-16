@@ -9,6 +9,8 @@ import { createLotteryCommands } from '../src/commands/lottery.js';
 import { createLotteryConfirmHandler } from '../src/interactions/lotteryConfirmHandler.js';
 import { createPaginationHandler } from '../src/interactions/paginationHandler.js';
 import { createStatsStore } from '../src/db/statsStore.js';
+import { createVcStore } from '../src/db/vcStore.js';
+import { createVcCommand } from '../src/commands/vc.js';
 import { createLogger } from '../src/utils/logger.js';
 import { COLORS } from '../src/ui/theme.js';
 
@@ -81,7 +83,11 @@ test('lotteryStore enforces single active lottery, sequential tickets, rollback,
   store.rollbackPendingTicket({ lotteryId: started.lottery.id, userId: USER_3 });
   assert.equal(store.claimTicket({ guildId: GUILD_1, userId: USER_3 }).ok, true);
 
-  // Reroll before drawing rejected (flow-security F5)
+  // Reroll before drawing rejected; draw/reroll before vc set rejected cleanly
+  assert.equal(store.drawPosition({ guildId: GUILD_1, position: 1 }).reason, 'vc_not_set');
+  assert.equal(store.rerollPosition({ guildId: GUILD_1, position: 1 }).reason, 'vc_not_set');
+
+  store.setRequiredVcChannel({ guildId: GUILD_1, channelId: VC_CHANNEL, actorId: GOD_USER });
   assert.equal(store.rerollPosition({ guildId: GUILD_1, position: 1 }).reason, 'not_drawn');
 
   // Draw position 1 -> unique winner; re-draw position 1 rejected
@@ -117,16 +123,49 @@ test('lottery commands enforce confirmation, DM + private thread fallback, draw/
   const db = openDatabase(':memory:');
   const lotteryStore = createLotteryStore(db);
   const statsStore = createStatsStore(db);
+  const vcStore = createVcStore(db);
   const logs = [];
   const logger = createLogger({ level: 'info', write: (l) => logs.push(JSON.parse(l)) });
   const pendingConfirms = new Map();
+  const userDmsByTarget = new Map();
+
+  const fakeClient = {
+    users: {
+      async fetch(uid) {
+        if (uid === USER_2) {
+          return {
+            id: uid,
+            async send() {
+              const err = new Error('Cannot send messages to this user');
+              err.code = 50007;
+              throw err;
+            },
+          };
+        }
+        return {
+          id: uid,
+          async send(p) {
+            const list = userDmsByTarget.get(uid) ?? [];
+            list.push(p);
+            userDmsByTarget.set(uid, list);
+            return { id: `rem-${list.length}` };
+          },
+        };
+      },
+    },
+  };
 
   const { commands, handleConfirm } = {
-    commands: createLotteryCommands({ lotteryStore, pendingConfirms, logger }),
+    commands: [
+      ...createLotteryCommands({ lotteryStore, pendingConfirms, logger }),
+      createVcCommand(vcStore, lotteryStore),
+    ],
     handleConfirm: createLotteryConfirmHandler({
       lotteryStore,
       pendingConfirms,
       godIds: new Set([GOD_USER]),
+      client: fakeClient,
+      delayFn: async () => {},
       logger,
     }),
   };
@@ -189,9 +228,12 @@ test('lottery commands enforce confirmation, DM + private thread fallback, draw/
     id: GUILD_1,
     name: 'Musafir Server',
     channels: {
-      cache: new Map([[LOT_CHANNEL, lotChannel]]),
+      cache: new Map([
+        [LOT_CHANNEL, { ...lotChannel, isVoiceBased: () => false, type: ChannelType.GuildText }],
+        [VC_CHANNEL, { id: VC_CHANNEL, guildId: GUILD_1, type: ChannelType.GuildStageVoice, isVoiceBased: () => true }],
+      ]),
       async fetch(cid) {
-        return cid === LOT_CHANNEL ? lotChannel : null;
+        return this.cache.get(cid) ?? null;
       },
     },
     members: {
@@ -291,7 +333,10 @@ test('lottery commands enforce confirmation, DM + private thread fallback, draw/
     reply: async () => {},
   });
   assert.equal(dmSent.length, 1);
-  assert.match(dmSent[0].payload.embeds[0].toJSON().description, /#1/);
+  assert.match(dmSent[0].payload.content, /Ticket ID: #1/);
+  assert.match(dmSent[0].payload.content, /Username: UserOne/);
+  assert.match(dmSent[0].payload.content, /Claimed: /);
+  assert.equal(dmSent[0].payload.files.length, 1);
   assert.deepEqual(user1Reactions, ['✅']);
   assert.equal(createdThreads.length, 0);
 
@@ -325,8 +370,105 @@ test('lottery commands enforce confirmation, DM + private thread fallback, draw/
   assert.equal(createdThreads[0].opts.type, ChannelType.PrivateThread);
   assert.equal(createdThreads[0].opts.invitable, false);
   assert.deepEqual(createdThreads[0]._members, [USER_2]);
-  assert.match(createdThreads[0]._msgs[0].embeds[0].toJSON().description, /#2/);
+  assert.match(createdThreads[0]._msgs[0].content, /Ticket ID: #2/);
+  assert.equal(createdThreads[0]._msgs[0].files.length, 1);
   assert.deepEqual(user2Reactions, ['✅']);
+
+  // draw 1 BEFORE vc set MUST fail closed
+  const preVcDrawReplies = [];
+  await dispatch({
+    id: 'm4b',
+    content: ',draw 1',
+    guildId: GUILD_1,
+    guild: fakeGuild,
+    channel: lotChannel,
+    author: { id: EVENT_MOD, bot: false },
+    member: { id: EVENT_MOD, permissions: makePermSet([PermissionFlagsBits.ManageEvents]) },
+    webhookId: null,
+    system: false,
+    reply: async (p) => preVcDrawReplies.push(p),
+  });
+  assert.equal(preVcDrawReplies[0].embeds[0].toJSON().color, COLORS.ROSE_ERROR);
+  assert.match(preVcDrawReplies[0].embeds[0].toJSON().title, /Channel Not Set/i);
+
+  // Regular user denied ,vc set; non-voice channel rejected; moderator sets VC/Stage cleanly
+  const badVcPermReplies = [];
+  await dispatch({
+    id: 'm4c',
+    content: `,vc set <#${VC_CHANNEL}>`,
+    guildId: GUILD_1,
+    guild: fakeGuild,
+    channel: lotChannel,
+    author: { id: USER_1, bot: false },
+    member: { id: USER_1, permissions: makePermSet([]) },
+    webhookId: null,
+    system: false,
+    reply: async (p) => badVcPermReplies.push(p),
+  });
+  assert.match(badVcPermReplies[0].embeds[0].toJSON().title, /Access Denied/i);
+
+  const nonVoiceVcReplies = [];
+  await dispatch({
+    id: 'm4c2',
+    content: `vc set <#${LOT_CHANNEL}>`,
+    guildId: GUILD_1,
+    guild: fakeGuild,
+    channel: lotChannel,
+    author: { id: GOD_USER, bot: false },
+    member: { id: GOD_USER, permissions: makePermSet([]) },
+    webhookId: null,
+    system: false,
+    reply: async (p) => nonVoiceVcReplies.push(p),
+  });
+  assert.equal(nonVoiceVcReplies[0].embeds[0].toJSON().color, COLORS.ROSE_ERROR);
+  assert.match(nonVoiceVcReplies[0].embeds[0].toJSON().title, /Voice \/ Stage Channel Required/i);
+
+  const vcSetReplies = [];
+  await dispatch({
+    id: 'm4d',
+    content: `,vc set <#${VC_CHANNEL}>`,
+    guildId: GUILD_1,
+    guild: fakeGuild,
+    channel: lotChannel,
+    author: { id: EVENT_MOD, bot: false },
+    member: { id: EVENT_MOD, permissions: makePermSet([PermissionFlagsBits.ManageEvents]) },
+    webhookId: null,
+    system: false,
+    reply: async (p) => vcSetReplies.push(p),
+  });
+  assert.match(vcSetReplies[0].embeds[0].toJSON().title, /Lottery VC Channel Set/i);
+
+  // reminder asks confirmation -> Yes sends DM reminder to claimed users (handles closed DMs cleanly)
+  const remPromptReplies = [];
+  await dispatch({
+    id: 'm4e',
+    content: ',reminder',
+    guildId: GUILD_1,
+    guild: fakeGuild,
+    channel: lotChannel,
+    author: { id: EVENT_MOD, bot: false },
+    member: { id: EVENT_MOD, permissions: makePermSet([PermissionFlagsBits.ManageEvents]) },
+    webhookId: null,
+    system: false,
+    reply: async (p) => remPromptReplies.push(p),
+  });
+  const remYesId = remPromptReplies[0].components[0].toJSON().components[0].custom_id;
+  assert.match(remYesId, /^lot:confirm:yes:/);
+
+  const remSummaryUpdates = [];
+  await handleConfirm({
+    isButton: () => true,
+    customId: remYesId,
+    guildId: GUILD_1,
+    user: { id: EVENT_MOD },
+    member: { id: EVENT_MOD, permissions: makePermSet([PermissionFlagsBits.ManageEvents]) },
+    guild: fakeGuild,
+    update: async (p) => remSummaryUpdates.push(p),
+  });
+  assert.equal((userDmsByTarget.get(USER_1) ?? []).length, 1);
+  assert.match(userDmsByTarget.get(USER_1)[0].content, /Lottery Reminder/);
+  assert.match(remSummaryUpdates[0].embeds[0].toJSON().description, /Delivered: \*\*1\*\*/);
+  assert.match(remSummaryUpdates[0].embeds[0].toJSON().description, /Closed \/ Failed DMs: \*\*1\*\*/);
 
   // Host draws position 1 -> renders Place Winner embed with VC status, thumbnail, inline fields, NO big image
   const drawReplies = [];
@@ -368,6 +510,16 @@ test('lottery commands enforce confirmation, DM + private thread fallback, draw/
   assert.equal(rerollEmbed.image, undefined);
   assert.match(rerollEmbed.fields[0].name, /Previous Winner/);
   assert.match(rerollEmbed.fields[1].name, /New Winner/);
+
+  const combinedDescriptions = `${drawEmbed.description}\n${rerollEmbed.description}`;
+  assert.ok(
+    combinedDescriptions.includes(`<@${USER_2}> is in <#${VC_CHANNEL}>`),
+    'Expected connected winner to report in configured VC/Stage channel'
+  );
+  assert.ok(
+    combinedDescriptions.includes(`<@${USER_1}> is not in VC / Stage`),
+    'Expected disconnected winner to report not in VC / Stage'
+  );
 
   // Member runs ,list -> lists winners sorted by position
   const listReplies = [];

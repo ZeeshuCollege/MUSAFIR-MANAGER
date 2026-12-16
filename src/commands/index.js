@@ -17,7 +17,7 @@ export function createCommands(deps = {}, legacyVcStore = null) {
 
   const list = [pingCommand];
   if (statsStore) list.push(createMessageCommand(statsStore));
-  if (vcStore) list.push(createVcCommand(vcStore));
+  if (vcStore) list.push(createVcCommand(vcStore, lotteryStore));
   if (statsStore || vcStore) list.push(createLeaderboardCommand({ statsStore, vcStore }));
   list.push(...createChannelLockCommands({ logger }));
   if (giveawayStore) list.push(...createGiveawayCommands({ giveawayStore, logger }));

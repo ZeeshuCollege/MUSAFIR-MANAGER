@@ -5,6 +5,7 @@ import {
   getIstWeekStartKey,
   formatIstDayLabel,
   formatIstClock,
+  formatIstDateTime,
   getMsUntilNextIstMidnight,
 } from '../src/utils/istTime.js';
 
@@ -27,6 +28,7 @@ test('formatIstDayLabel, formatIstClock, and countdown format accurately', () =>
   const sampleMs = Date.UTC(2026, 11, 16, 8, 1, 0); // 13:31 IST
   assert.equal(formatIstDayLabel('2026-12-16'), '16 Dec 2026');
   assert.equal(formatIstClock(sampleMs), '13:31 IST');
+  assert.equal(formatIstDateTime(Date.UTC(2026, 11, 16, 12, 21, 0)), 'Dec 16, 2026 at 05:51 PM');
   // Remaining until 18:30Z = 10h 29m = 37740_000 ms
   assert.equal(getMsUntilNextIstMidnight(sampleMs), 10 * 3600_000 + 29 * 60_000);
 });

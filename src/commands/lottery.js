@@ -42,14 +42,17 @@ function prunePendingConfirms(pendingConfirms, nowMs) {
   }
 }
 
-async function resolveWinnerContext(guild, userId) {
+async function resolveWinnerContext(guild, userId, requiredVcChannelId) {
   const member =
     guild?.members?.cache?.get?.(userId) ?? (await guild?.members?.fetch?.(userId).catch(() => null));
-  const vcChannelId =
+  const cachedVc =
     guild?.voiceStates?.cache?.get?.(userId)?.channelId ?? member?.voice?.channelId ?? null;
+  const freshVc =
+    cachedVc ?? (await guild?.voiceStates?.fetch?.(userId).catch(() => null))?.channelId ?? null;
+  const inRequiredVc = Boolean(requiredVcChannelId && freshVc === requiredVcChannelId);
   const rawAvatar = member?.displayAvatarURL?.() ?? member?.user?.displayAvatarURL?.() ?? null;
   return {
-    vcChannelId,
+    vcChannelId: inRequiredVc ? requiredVcChannelId : null,
     avatarURL: sanitizeDiscordCdnUrl(rawAvatar),
   };
 }
@@ -163,10 +166,12 @@ export function createLotteryCommands({
       }
 
       const { lottery, ticket } = claimRes;
+      const ticketOwnerName =
+        message.member?.displayName ?? message.author?.globalName ?? message.author?.username ?? message.author.id;
       const ticketPayload = buildLotteryTicketPayload({
-        guildName: message.guild?.name ?? 'this server',
         ticketNumber: ticket.ticketNumber,
-        userId: message.author.id,
+        username: ticketOwnerName,
+        claimedAtMs: ticket.claimedAtMs,
       });
 
       let deliveredVia = null;
@@ -277,6 +282,10 @@ export function createLotteryCommands({
       if (!res.ok) {
         const msgMap = {
           no_lottery: ['No Lottery Found', `Start a lottery first using \`${prefix}start\`.`],
+          vc_not_set: [
+            'Voice / Stage Channel Not Set',
+            `Drawing cannot start until a channel is set. Run \`${prefix}vc set <#voice-or-stage>\` first.`,
+          ],
           already_drawn: [
             'Position Already Drawn',
             `Position #${position} already has winner <@${res.existingWinner?.userId}> (Ticket #${res.existingWinner?.ticketNumber}). Use \`${prefix}reroll ${position}\` instead.`,
@@ -291,7 +300,11 @@ export function createLotteryCommands({
         return;
       }
 
-      const { vcChannelId, avatarURL } = await resolveWinnerContext(message.guild, res.winner.userId);
+      const { vcChannelId, avatarURL } = await resolveWinnerContext(
+        message.guild,
+        res.winner.userId,
+        res.requiredVcChannelId
+      );
       logger?.info({
         event: 'lottery_position_drawn',
         correlationId,
@@ -341,6 +354,10 @@ export function createLotteryCommands({
       if (!res.ok) {
         const msgMap = {
           no_lottery: ['No Lottery Found', `Start a lottery first using \`${prefix}start\`.`],
+          vc_not_set: [
+            'Voice / Stage Channel Not Set',
+            `Rerolling cannot start until a channel is set. Run \`${prefix}vc set <#voice-or-stage>\` first.`,
+          ],
           not_drawn: [
             'Position Not Drawn',
             `No winner has been drawn for Position #${position} yet. Run \`${prefix}draw ${position}\` first.`,
@@ -355,7 +372,11 @@ export function createLotteryCommands({
         return;
       }
 
-      const { vcChannelId, avatarURL } = await resolveWinnerContext(message.guild, res.winner.userId);
+      const { vcChannelId, avatarURL } = await resolveWinnerContext(
+        message.guild,
+        res.winner.userId,
+        res.requiredVcChannelId
+      );
       logger?.info({
         event: 'lottery_position_rerolled',
         correlationId,
@@ -406,6 +427,52 @@ export function createLotteryCommands({
     },
   };
 
+  const reminder = {
+    name: 'reminder',
+    aliases: [],
+    description: 'Ask confirmation and DM all ticket holders that the lottery is about to start',
+    guildOnly: true,
+    godOnly: false,
+    anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
+    cooldownMs: 5000,
+
+    async execute({ message, prefix }) {
+      const recipients = lotteryStore.listTicketRecipients(message.guildId);
+      if (!recipients.lottery || recipients.userIds.length === 0) {
+        await message.reply(
+          buildErrorEmbed(
+            'No Ticket Holders',
+            'No members have claimed a lottery ticket yet.',
+            prefix
+          )
+        );
+        return;
+      }
+
+      const nowMs = nowFn();
+      prunePendingConfirms(pendingConfirms, nowMs);
+      const confirmId = crypto.randomUUID();
+      pendingConfirms.set(confirmId, {
+        action: 'reminder',
+        guildId: message.guildId,
+        guildName: message.guild?.name ?? 'this server',
+        channelId: message.channel?.id ?? message.channelId,
+        actorId: message.author.id,
+        prefix,
+        expiresAtMs: nowMs + CONFIRM_TTL_MS,
+      });
+
+      await message.reply(
+        buildLotteryConfirmPayload({
+          action: 'reminder',
+          confirmId,
+          ownerId: message.author.id,
+          recipientCount: recipients.userIds.length,
+        })
+      );
+    },
+  };
+
   return [
     createConfirmationCommand('start'),
     createConfirmationCommand('end'),
@@ -413,5 +480,6 @@ export function createLotteryCommands({
     draw,
     reroll,
     list,
+    reminder,
   ];
 }

@@ -55,6 +55,23 @@ export function formatIstClock(timestampMs = Date.now()) {
 }
 
 /**
+ * Formats an epoch timestamp as 'Mon DD, YYYY at HH:MM AM/PM' in IST.
+ * @param {number} [timestampMs]
+ * @returns {string}
+ */
+export function formatIstDateTime(timestampMs = Date.now()) {
+  const d = toIstShiftedDate(timestampMs);
+  const month = MONTHS[d.getUTCMonth()] ?? 'Jan';
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  const year = d.getUTCFullYear();
+  const h24 = d.getUTCHours();
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = String(h24 % 12 === 0 ? 12 : h24 % 12).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${month} ${day}, ${year} at ${h12}:${mm} ${period}`;
+}
+
+/**
  * Computes milliseconds remaining until next 00:00:00 IST.
  * @param {number} [timestampMs]
  * @returns {number}
