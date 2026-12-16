@@ -1,0 +1,12 @@
+{
+    "name":  "agentic-bundle-aas-qa-test-automation",
+    "displayName":  "AAS QA \u0026 Test Automation",
+    "version":  "22.4.0",
+    "description":  "QA and test automation skills from Agentic Awesome Skills (systematic-debugging and test-driven-development deduplicated against workspace/superpowers).",
+    "author":  {
+                   "name":  "sickn33 and contributors",
+                   "url":  "https://github.com/sickn33/agentic-awesome-skills"
+               },
+    "homepage":  "https://github.com/sickn33/agentic-awesome-skills/blob/main/docs/users/bundles.md",
+    "repository":  "https://github.com/sickn33/agentic-awesome-skills"
+}

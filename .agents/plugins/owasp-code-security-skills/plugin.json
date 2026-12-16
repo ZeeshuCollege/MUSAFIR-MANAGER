@@ -1,0 +1,12 @@
+{
+    "name":  "owasp-code-security-skills",
+    "displayName":  "OWASP Code Security Skills",
+    "version":  "1.0.0",
+    "description":  "OWASP Secure Agent Playbook code, dependency, secrets, API, web, IaC, and FIASSE securability skills.",
+    "author":  {
+                   "name":  "OWASP Secure Agent Playbook",
+                   "url":  "https://github.com/OWASP/secure-agent-playbook"
+               },
+    "homepage":  "https://github.com/OWASP/secure-agent-playbook",
+    "repository":  "https://github.com/OWASP/secure-agent-playbook"
+}

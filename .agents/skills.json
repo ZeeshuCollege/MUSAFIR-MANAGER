@@ -1,0 +1,66 @@
+{
+  "entries": [
+    {
+      "path": "~/.agents/skills_library",
+      "include_only": [
+        "concise-planning",
+        "architecture-patterns",
+        "architecture-decision-records",
+        "backend-architect",
+        "nodejs-best-practices",
+        "typescript-expert",
+        "api-design-principles",
+        "api-rate-limit-handler",
+        "api-security-best-practices",
+        "error-handling-patterns",
+        "database-design",
+        "sqlite-development",
+        "postgres-best-practices",
+        "observability-engineer",
+        "performance-engineer",
+        "lint-and-validate"
+      ]
+    },
+    {
+      "path": "~/.agents/security_skills_library/ashrafiucse/skills",
+      "include_only": [
+        "security-audit",
+        "design-threat-review",
+        "auth-review",
+        "injection-flaws",
+        "flow-security",
+        "secrets-detection",
+        "dependency-vulns",
+        "crypto-review",
+        "config-hardening",
+        "data-exposure"
+      ]
+    },
+    {
+      "path": "~/.agents/security_skills_library/unitoneai/skills/appsec",
+      "include_only": [
+        "threat-modeling",
+        "api-security"
+      ]
+    },
+    {
+      "path": "~/.agents/security_skills_library/unitoneai/skills/devsecops",
+      "include_only": [
+        "secrets-management",
+        "pipeline-security"
+      ]
+    },
+    {
+      "path": "~/.agents/security_skills_library/unitoneai/skills/identity",
+      "include_only": [
+        "rbac-design"
+      ]
+    },
+    {
+      "path": "~/.agents/security_skills_library/unitoneai/skills/incident-response",
+      "include_only": [
+        "ir-playbook"
+      ]
+    }
+  ]
+}

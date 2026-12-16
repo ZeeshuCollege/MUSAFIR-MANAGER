@@ -1,0 +1,12 @@
+{
+    "name":  "owasp-ai-security-skills",
+    "displayName":  "OWASP AI Security Skills",
+    "version":  "1.0.0",
+    "description":  "OWASP Secure Agent Playbook LLM, agentic AI, MCP server, AISVS, prompt injection, and CSA MAESTRO threat-modeling skills.",
+    "author":  {
+                   "name":  "OWASP Secure Agent Playbook",
+                   "url":  "https://github.com/OWASP/secure-agent-playbook"
+               },
+    "homepage":  "https://github.com/OWASP/secure-agent-playbook",
+    "repository":  "https://github.com/OWASP/secure-agent-playbook"
+}
