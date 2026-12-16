@@ -130,8 +130,8 @@ test('createBot tracks guild messages and voice sessions, and handles ping, m, v
 
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(replies.length, 2);
-  assert.equal(replies[1].embeds[0].toJSON().title, 'Message Stats');
-  assert.match(replies[1].embeds[0].toJSON().description, /\*\*1\*\* message/);
+  assert.match(replies[1].embeds[0].toJSON().title, /Messages/);
+  assert.match(replies[1].embeds[0].toJSON().description, /\*\*1\*\* message in this server/);
 
   // Voice state update tracked via client and queried via "vc"
   const godId = '807611873313685504';

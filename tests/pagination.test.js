@@ -50,8 +50,8 @@ test('paginationHandler updates pages for owner, closes on X, and denies other u
   assert.ok(updatedPayload);
   const embedPage2 = updatedPayload.embeds[0].toJSON();
   assert.match(embedPage2.footer.text, /^Page 2\/2 \|/);
-  assert.match(embedPage2.description, /`#11`/);
-  assert.match(embedPage2.description, /`#15`/);
+  assert.match(embedPage2.description, /11 • \|/);
+  assert.match(embedPage2.description, /15 • \|/);
 
   // Owner closes pagination row cleanly
   let closedPayload = null;

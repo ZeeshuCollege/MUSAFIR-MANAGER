@@ -29,12 +29,14 @@ test('statsStore records all-time and daily IST counts, ranks cleanly, and isola
   const statsU1Day2 = store.getUserStats({ guildId: g1, userId: u1, timestampMs: day2 });
   assert.equal(statsU1Day2.totalMessages, 3);
   assert.equal(statsU1Day2.totalRank, 1);
+  assert.equal(statsU1Day2.weeklyMessages, 3);
   assert.equal(statsU1Day2.dailyMessages, 0);
   assert.equal(statsU1Day2.dailyRank, null);
 
   const statsU2Day2 = store.getUserStats({ guildId: g1, userId: u2, timestampMs: day2 });
   assert.equal(statsU2Day2.totalMessages, 2);
   assert.equal(statsU2Day2.totalRank, 2);
+  assert.equal(statsU2Day2.weeklyMessages, 2);
   assert.equal(statsU2Day2.dailyMessages, 1);
   assert.equal(statsU2Day2.dailyRank, 1);
 

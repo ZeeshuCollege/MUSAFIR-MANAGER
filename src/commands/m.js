@@ -1,16 +1,14 @@
-import { BOT_BRAND, formatBadge } from '../ui/theme.js';
+import { BOT_BRAND } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
-import { formatIstDayLabel, formatResetCountdown, getMsUntilNextIstMidnight } from '../utils/istTime.js';
 import {
   buildBotExcludedPayload,
   buildUserNotFoundPayload,
   resolveGuildTargetUser,
 } from '../utils/userResolver.js';
 
-function formatRankRow(badge, label, count, rank) {
+function formatMessageStatLine(label, count) {
   const noun = count === 1 ? 'message' : 'messages';
-  const rankText = rank ? ` · \`#${rank}\`` : '';
-  return `${formatBadge(badge)} **${label}** - **${count}** ${noun}${rankText}`;
+  return `**${label}** - **${count}** ${noun} in this server`;
 }
 
 /**
@@ -37,7 +35,7 @@ export function createMessageCommand(statsStore) {
 
       if (target.isBot) {
         await message.reply(
-          buildBotExcludedPayload('Message Stats', 'Bot accounts are excluded from member message tracking.', prefix)
+          buildBotExcludedPayload('Messages', 'Bot accounts are excluded from member message tracking.', prefix)
         );
         return;
       }
@@ -47,18 +45,14 @@ export function createMessageCommand(statsStore) {
         userId: target.userId,
       });
 
-      const dayLabel = formatIstDayLabel(stats.dayKey);
-      const resetIn = formatResetCountdown(getMsUntilNextIstMidnight());
-
       const embed = createUiEmbed({
-        title: 'Message Stats',
-        subtitle: `Activity summary for <@${stats.userId}>.`,
+        title: `${target.displayName}'s Messages`,
         lines: [
-          formatRankRow('ALL', 'All-Time', stats.totalMessages, stats.totalRank),
-          formatRankRow('DAY', 'Today (IST)', stats.dailyMessages, stats.dailyRank),
-          `${formatBadge('IST')} **Current Day** - **${dayLabel}** (Resets in ${resetIn})`,
+          formatMessageStatLine('All time', stats.totalMessages),
+          formatMessageStatLine('Weekly', stats.weeklyMessages),
+          formatMessageStatLine('Today', stats.dailyMessages),
         ],
-        footerLeft: `Prefix: ${prefix}`,
+        footerLeft: 'Messages are being updated in real-time',
         footerRight: BOT_BRAND,
       });
 

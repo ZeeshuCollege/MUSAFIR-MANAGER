@@ -11,9 +11,10 @@ function makeFakeMessage(overrides = {}) {
   return {
     id: '9001',
     guildId: '111111111111111111',
-    author: { id: '807611873313685504', bot: false, username: 'owner' },
+    author: { id: '807611873313685504', bot: false, username: 'owner', globalName: 'Owner' },
+    member: { id: '807611873313685504', displayName: 'Owner' },
     mentions: { users: new Map() },
-    guild: { members: { fetch: async () => null } },
+    guild: { members: { cache: new Map(), fetch: async () => null } },
     reply: async (payload) => {
       replies.push(payload);
       return { id: 'reply-1' };
@@ -39,25 +40,29 @@ test('m command shows self stats cleanly and handles m <user> mention + invalid 
   assert.equal(mCmd.guildOnly, true);
 
   // Self stats (,m or bare m)
-  const selfMsg = makeFakeMessage({ guildId, author: { id: u1, bot: false } });
+  const selfMsg = makeFakeMessage({ guildId, author: { id: u1, bot: false, username: 'Zeeshu' }, member: { id: u1, displayName: 'Zeeshu' } });
   await mCmd.execute({ message: selfMsg, args: [], prefix: ',' });
   const selfEmbed = selfMsg._replies[0].embeds[0].toJSON();
   assert.equal(selfEmbed.color, COLORS.ROSE_PURPLE);
-  assert.equal(selfEmbed.title, 'Message Stats');
-  assert.match(selfEmbed.description, new RegExp(`<@${u1}>`));
-  assert.match(selfEmbed.description, /`ALL` \*\*All-Time\*\* - \*\*1\*\* message · `#2`/);
-  assert.match(selfEmbed.description, /`DAY` \*\*Today \(IST\)\*\* - \*\*1\*\* message · `#2`/);
+  assert.equal(selfEmbed.title, "Zeeshu's Messages");
+  assert.match(selfEmbed.description, /\*\*All time\*\* - \*\*1\*\* message in this server/);
+  assert.match(selfEmbed.description, /\*\*Weekly\*\* - \*\*1\*\* message in this server/);
+  assert.match(selfEmbed.description, /\*\*Today\*\* - \*\*1\*\* message in this server/);
+  assert.match(selfEmbed.footer.text, /^Messages are being updated in real-time \| Musafir Manager$/);
+  assert.doesNotMatch(JSON.stringify(selfEmbed), /Falcon|premium dashboard/i);
 
   // Mentioned user stats (,m <@u2>)
   const mentionMsg = makeFakeMessage({
     guildId,
     author: { id: u1, bot: false },
-    mentions: { users: new Map([[u2, { id: u2, bot: false }]]) },
+    mentions: { users: new Map([[u2, { id: u2, bot: false, username: 'Friend' }]]) },
   });
   await mCmd.execute({ message: mentionMsg, args: [`<@${u2}>`], prefix: ',' });
   const mentionEmbed = mentionMsg._replies[0].embeds[0].toJSON();
-  assert.match(mentionEmbed.description, new RegExp(`<@${u2}>`));
-  assert.match(mentionEmbed.description, /\*\*2\*\* messages · `#1`/);
+  assert.equal(mentionEmbed.title, "Friend's Messages");
+  assert.match(mentionEmbed.description, /\*\*All time\*\* - \*\*2\*\* messages in this server/);
+  assert.match(mentionEmbed.description, /\*\*Weekly\*\* - \*\*2\*\* messages in this server/);
+  assert.match(mentionEmbed.description, /\*\*Today\*\* - \*\*2\*\* messages in this server/);
   assert.deepEqual(mentionMsg._replies[0].allowedMentions, { parse: [], repliedUser: false });
 
   // Invalid user target fails closed with generic Rose Purple error embed
@@ -91,8 +96,9 @@ test('lb m and lb dm list ranked Rose Purple leaderboard embeds with Secondary p
   const allEmbed = allReply.embeds[0].toJSON();
   assert.equal(allEmbed.color, COLORS.ROSE_PURPLE);
   assert.equal(allEmbed.title, 'Messages Leaderboard');
-  assert.match(allEmbed.description, /`#01` <@100000000000000012> - \*\*12\*\* messages/);
-  assert.match(allEmbed.description, /`#10` <@100000000000000003> - \*\*3\*\* messages/);
+  assert.match(allEmbed.description, /The messages are being updated in real-time!/);
+  assert.match(allEmbed.description, /🥇 \| <@100000000000000012> - \*\*12\*\* messages/);
+  assert.match(allEmbed.description, /10 • \| <@100000000000000003> - \*\*3\*\* messages/);
   assert.match(allEmbed.footer.text, /^Page 1\/2 \|/);
   assert.equal(allReply.components[0].toJSON().components.length, 5);
   assert.deepEqual(allReply.allowedMentions, { parse: [], repliedUser: false });
@@ -103,9 +109,8 @@ test('lb m and lb dm list ranked Rose Purple leaderboard embeds with Secondary p
   const dailyEmbed = msgDaily._replies[0].embeds[0].toJSON();
   assert.equal(dailyEmbed.color, COLORS.ROSE_PURPLE);
   assert.equal(dailyEmbed.title, 'Daily Messages Leaderboard');
-  assert.match(dailyEmbed.description, /16 Dec 2026/);
-  assert.match(dailyEmbed.description, /13:31 IST/);
-  assert.match(dailyEmbed.footer.text, /Page 1\/2 \| .*IST/);
+  assert.match(dailyEmbed.description, /The messages are being updated in real-time!/);
+  assert.match(dailyEmbed.footer.text, /Page 1\/2 \| Today IST \(16 Dec 2026\)/);
 
   // lb (invalid/missing subcommand)
   const msgHelp = makeFakeMessage({ guildId });

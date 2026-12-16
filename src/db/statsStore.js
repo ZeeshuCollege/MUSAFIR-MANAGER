@@ -1,4 +1,4 @@
-import { getIstDayKey } from '../utils/istTime.js';
+import { getIstDayKey, getIstWeekStartKey } from '../utils/istTime.js';
 import { assertSnowflake, clampInt } from '../utils/validation.js';
 
 const VALID_MODES = new Set(['m', 'dm']);
@@ -40,6 +40,12 @@ export function createStatsStore(db, { nowFn = () => Date.now() } = {}) {
 
   const getUserDailyStmt = db.prepare(`
     SELECT message_count FROM guild_user_daily WHERE guild_id = ? AND day_ist = ? AND user_id = ?
+  `);
+
+  const getUserWeeklyStmt = db.prepare(`
+    SELECT COALESCE(SUM(message_count), 0) AS weekly_messages
+    FROM guild_user_daily
+    WHERE guild_id = ? AND user_id = ? AND day_ist >= ? AND day_ist <= ?
   `);
 
   const getUserDailyRankStmt = db.prepare(`
@@ -110,6 +116,7 @@ export function createStatsStore(db, { nowFn = () => Date.now() } = {}) {
       const gId = assertSnowflake(guildId, 'guildId');
       const uId = assertSnowflake(userId, 'userId');
       const dayKey = getIstDayKey(timestampMs);
+      const weekStartKey = getIstWeekStartKey(timestampMs);
 
       const totalRow = getUserTotalStmt.get(gId, uId);
       const totalMessages = totalRow ? Number(totalRow.total_messages) : 0;
@@ -123,12 +130,17 @@ export function createStatsStore(db, { nowFn = () => Date.now() } = {}) {
         ? Number(getUserDailyRankStmt.get(gId, dayKey, dailyMessages, dailyMessages, uId).rank)
         : null;
 
+      const weeklyRow = getUserWeeklyStmt.get(gId, uId, weekStartKey, dayKey);
+      const weeklyMessages = weeklyRow ? Number(weeklyRow.weekly_messages) : 0;
+
       return {
         guildId: gId,
         userId: uId,
         dayKey,
+        weekStartKey,
         totalMessages,
         totalRank,
+        weeklyMessages,
         dailyMessages,
         dailyRank,
         hasRecord: totalMessages > 0 || dailyMessages > 0,
