@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PermissionFlagsBits } from 'discord.js';
+import { ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import { openDatabase } from '../src/db/database.js';
 import { createGiveawayStore, drawCsprngWinners } from '../src/db/giveawayStore.js';
 import { parseDurationMs } from '../src/utils/duration.js';
@@ -67,8 +67,10 @@ test('giveawayStore enforces duplicate entry defense, expiry, atomic finalize, a
     prize: 'Nitro Classic',
     winnerCount: 1,
     endsAtMs: now + 60_000,
+    bannerUrl: 'https://evil.example/payload.png', // must be ignored safely
   });
   assert.equal(gw.status, 'active');
+  assert.equal(gw.bannerUrl, null);
 
   // Entry succeeds once, duplicate blocked cleanly, cross-guild blocked
   assert.deepEqual(store.addEntry({ giveawayId: gw.id, guildId: GUILD_1, userId: MEMBER_A }), {
@@ -168,12 +170,19 @@ test('gstart and greroll enforce authz, duration/winner bounds, reply-ping requi
   );
   const dispatch = createDispatcher({ prefix: ',', godIds: new Set([GOD_USER]), registry, logger });
 
+  const serverBannerUrl = `https://cdn.discordapp.com/banners/${GUILD_1}/banner123.png?size=1024`;
+  const fakeGuild = {
+    id: GUILD_1,
+    bannerURL: () => serverBannerUrl,
+  };
+
   // Regular user without ManageGuild/ManageEvents denied
   const regReplies = [];
   await dispatch({
     id: 'm1',
     content: ',gstart 10s 1 Discord Nitro',
     guildId: GUILD_1,
+    guild: fakeGuild,
     channel: ch,
     author: { id: MEMBER_A, bot: false },
     member: { id: MEMBER_A, permissions: makePermSet([]) },
@@ -189,6 +198,7 @@ test('gstart and greroll enforce authz, duration/winner bounds, reply-ping requi
     id: 'm2',
     content: ',gstart 10s 1 @everyone Nitro Prize',
     guildId: GUILD_1,
+    guild: fakeGuild,
     channel: ch,
     author: { id: EVENT_MOD, bot: false },
     member: { id: EVENT_MOD, permissions: makePermSet([PermissionFlagsBits.ManageEvents]) },
@@ -199,13 +209,23 @@ test('gstart and greroll enforce authz, duration/winner bounds, reply-ping requi
   assert.equal(channelSent.length, 1);
   const gwMsg = channelSent[0];
   const gwEmbed = gwMsg.payload.embeds[0].toJSON();
+  assert.equal(gwMsg.payload.content, '🎉 **New Giveaway** 🎉');
   assert.equal(gwEmbed.color, COLORS.ROSE_PURPLE);
-  assert.match(gwEmbed.title, /Nitro Prize/);
+  assert.match(gwEmbed.title, /^🎁 .*Nitro Prize 🎁$/);
+  assert.match(gwEmbed.description, /• Winners: 1/);
+  assert.match(gwEmbed.description, /• Ends: <t:\d+:R> \(<t:\d+:f>\)/);
+  assert.match(gwEmbed.description, new RegExp(`• Hosted by: <@${EVENT_MOD}>`));
+  assert.match(gwEmbed.description, /• Click 🎁 button to participate!/);
+  assert.equal(gwEmbed.image.url, serverBannerUrl);
+  assert.equal(gwEmbed.footer.text, 'Ends at');
+  assert.ok(gwEmbed.timestamp);
   assert.deepEqual(gwMsg.payload.allowedMentions, { parse: [], repliedUser: false });
-  const enterCustomId = gwMsg.payload.components[0].toJSON().components[0].custom_id;
-  assert.match(enterCustomId, /^gw:enter:/);
+  const enterBtn = gwMsg.payload.components[0].toJSON().components[0];
+  assert.match(enterBtn.custom_id, /^gw:enter:/);
+  assert.equal(enterBtn.label, '0');
+  const enterCustomId = enterBtn.custom_id;
 
-  // Member enters via giveaway button handler
+  // Member enters via giveaway button handler -> updates count to 1 & retains banner
   const handleButton = createGiveawayHandler({ giveawayStore: store, logger });
   const btnReplies = [];
   await handleButton({
@@ -217,6 +237,8 @@ test('gstart and greroll enforce authz, duration/winner bounds, reply-ping requi
     reply: async (p) => btnReplies.push(p),
   });
   assert.match(btnReplies[0].content, /entered/i);
+  assert.equal(gwMsg.edits[0].components[0].toJSON().components[0].label, '1');
+  assert.equal(gwMsg.edits[0].embeds[0].toJSON().image.url, serverBannerUrl);
 
   // greroll WITHOUT reply ping -> bot asks user to reply ping a giveaway
   const noReplyPrompts = [];
@@ -224,6 +246,7 @@ test('gstart and greroll enforce authz, duration/winner bounds, reply-ping requi
     id: 'm3',
     content: 'greroll',
     guildId: GUILD_1,
+    guild: fakeGuild,
     channel: ch,
     author: { id: GOD_USER, bot: false },
     member: { id: GOD_USER, permissions: makePermSet([]) },
@@ -234,12 +257,23 @@ test('gstart and greroll enforce authz, duration/winner bounds, reply-ping requi
   });
   assert.match(noReplyPrompts[0].embeds[0].toJSON().description, /reply.*giveaway/i);
 
-  // Advance clock & run scheduler tick -> giveaway ends & announces winner safely
+  // Advance clock & run scheduler tick -> giveaway ends & announces winner safely with Giveaway Link button
   now += 15_000;
   await scheduler.tick();
-  assert.equal(gwMsg.edits.length >= 1, true);
-  assert.match(gwMsg.edits.at(-1).embeds[0].toJSON().footer.text, /Giveaway Ended/);
+  assert.equal(gwMsg.edits.length >= 2, true);
+  const endedEmbed = gwMsg.edits.at(-1).embeds[0].toJSON();
+  assert.equal(gwMsg.edits.at(-1).content, '🎉 **Giveaway Ended** 🎉');
+  assert.equal(endedEmbed.footer.text, 'Ended at');
+  assert.equal(endedEmbed.image.url, serverBannerUrl);
   assert.equal(gwMsg.replies.length, 1);
+  assert.match(
+    gwMsg.replies[0].content,
+    new RegExp(`^Congrats, <@${MEMBER_B}> you have won \\*\\*@\\u200beveryone Nitro Prize\\*\\*, hosted by <@${EVENT_MOD}>$`)
+  );
+  const linkBtn = gwMsg.replies[0].components[0].toJSON().components[0];
+  assert.equal(linkBtn.style, ButtonStyle.Link);
+  assert.equal(linkBtn.label, 'Giveaway Link');
+  assert.equal(linkBtn.url, `https://discord.com/channels/${GUILD_1}/${CHANNEL_1}/${gwMsg.id}`);
   assert.deepEqual(gwMsg.replies[0].allowedMentions, {
     parse: [],
     users: [MEMBER_B],
@@ -261,7 +295,8 @@ test('gstart and greroll enforce authz, duration/winner bounds, reply-ping requi
     reply: async (p) => rerollReplies.push(p),
   });
   assert.equal(gwMsg.replies.length, 2);
-  assert.match(gwMsg.replies[1].content, new RegExp(`<@${MEMBER_B}>`));
+  assert.match(gwMsg.replies[1].content, new RegExp(`Congrats, <@${MEMBER_B}> you have won.*hosted by <@${EVENT_MOD}>`));
+  assert.equal(gwMsg.replies[1].components[0].toJSON().components[0].label, 'Giveaway Link');
   assert.deepEqual(gwMsg.replies[1].allowedMentions, {
     parse: [],
     users: [MEMBER_B],

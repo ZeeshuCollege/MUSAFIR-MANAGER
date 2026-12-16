@@ -8,7 +8,7 @@ import {
 } from '../ui/giveawayView.js';
 import { parseDurationMs } from '../utils/duration.js';
 import { sanitizeSecretText } from '../utils/logger.js';
-import { SNOWFLAKE_RE } from '../utils/validation.js';
+import { SNOWFLAKE_RE, sanitizeDiscordCdnUrl } from '../utils/validation.js';
 
 const WINNER_COUNT_RE = /^\d{1,2}$/;
 const MAX_PRIZE_LENGTH = 256;
@@ -66,12 +66,16 @@ export function createGiveawayCommands({ giveawayStore, logger = null, nowFn = (
 
       const giveawayId = crypto.randomUUID();
       const endsAtMs = nowFn() + durationMs;
+      const rawBanner =
+        message.guild?.bannerURL?.({ size: 1024 }) ?? message.guild?.bannerURL?.() ?? null;
+      const bannerUrl = sanitizeDiscordCdnUrl(rawBanner);
       const draftGiveaway = {
         id: giveawayId,
         guildId: message.guildId,
         channelId: message.channel?.id ?? message.channelId,
         hostId: message.author.id,
         prize,
+        bannerUrl,
         winnerCount,
         endsAtMs,
         status: 'active',

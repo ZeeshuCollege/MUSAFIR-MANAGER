@@ -28,3 +28,17 @@ export function clampInt(value, min, max, fallback) {
   if (!Number.isFinite(num)) return fallback;
   return Math.min(max, Math.max(min, num));
 }
+
+const DISCORD_CDN_URL_RE = /^https:\/\/cdn\.discordapp\.com\/[A-Za-z0-9/_.-]+(?:\?[A-Za-z0-9_=&-]+)?$/;
+
+/**
+ * Allows only official Discord CDN HTTPS image URLs to prevent SSRF or spoofed links in embeds.
+ * @param {unknown} rawUrl
+ * @returns {string | null}
+ */
+export function sanitizeDiscordCdnUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  return DISCORD_CDN_URL_RE.test(trimmed) ? trimmed : null;
+}

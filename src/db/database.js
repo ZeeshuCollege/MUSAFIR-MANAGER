@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS guild_giveaways (
   message_id TEXT NOT NULL,
   host_id TEXT NOT NULL,
   prize TEXT NOT NULL,
+  banner_url TEXT,
   winner_count INTEGER NOT NULL CHECK (winner_count >= 1 AND winner_count <= 50),
   ends_at_ms INTEGER NOT NULL CHECK (ends_at_ms > 0),
   ended_at_ms INTEGER,
@@ -146,6 +147,7 @@ export function openDatabase(dbPath = ':memory:') {
     ensureColumns(db, 'guild_vc_active_sessions', [
       ['is_afk', 'is_afk INTEGER NOT NULL DEFAULT 0 CHECK (is_afk IN (0, 1))'],
     ]);
+    ensureColumns(db, 'guild_giveaways', [['banner_url', 'banner_url TEXT']]);
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');

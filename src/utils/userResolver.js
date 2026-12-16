@@ -1,6 +1,7 @@
 import { BOT_BRAND, COLORS, formatBadge } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import { sanitizeSecretText } from './logger.js';
+import { sanitizeDiscordCdnUrl } from './validation.js';
 
 const USER_MENTION_OR_ID_RE = /^(?:<@!?(\d{17,20})>|(\d{17,20}))$/;
 
@@ -8,8 +9,7 @@ function buildUserProfile(userId, user, member) {
   const rawName = member?.displayName ?? user?.globalName ?? user?.username ?? `User ${userId.slice(-4)}`;
   const displayName = sanitizeSecretText(rawName).trim().slice(0, 64) || `User ${userId.slice(-4)}`;
   const rawAvatar = member?.displayAvatarURL?.() ?? user?.displayAvatarURL?.() ?? null;
-  const avatarURL =
-    typeof rawAvatar === 'string' && /^https:\/\/cdn\.discordapp\.com\//i.test(rawAvatar) ? rawAvatar : null;
+  const avatarURL = sanitizeDiscordCdnUrl(rawAvatar);
   return { displayName, avatarURL };
 }
 

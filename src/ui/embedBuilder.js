@@ -1,5 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 import { BOT_BRAND, COLORS } from './theme.js';
+import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
 
 const MAX_TITLE = 256;
 const MAX_DESCRIPTION = 4096;
@@ -22,13 +23,16 @@ export function createUiEmbed({
   footerRight = BOT_BRAND,
   color = COLORS.ROSE_PURPLE,
   author = null,
+  imageURL = null,
+  timestampMs = null,
 }) {
   const embed = new EmbedBuilder().setColor(color);
 
   if (author?.name) {
     const safeAuthor = { name: clip(author.name, MAX_TITLE) };
-    if (typeof author.iconURL === 'string' && /^https:\/\/cdn\.discordapp\.com\//i.test(author.iconURL)) {
-      safeAuthor.iconURL = author.iconURL;
+    const safeIcon = sanitizeDiscordCdnUrl(author.iconURL);
+    if (safeIcon) {
+      safeAuthor.iconURL = safeIcon;
     }
     embed.setAuthor(safeAuthor);
   }
@@ -44,9 +48,18 @@ export function createUiEmbed({
     embed.setDescription(clip(blocks.join('\n\n'), MAX_DESCRIPTION));
   }
 
+  const safeImage = sanitizeDiscordCdnUrl(imageURL);
+  if (safeImage) {
+    embed.setImage(safeImage);
+  }
+
   const footerText = [footerLeft, footerRight].filter(Boolean).join(' | ');
   if (footerText) {
     embed.setFooter({ text: clip(footerText, MAX_FOOTER) });
+  }
+
+  if (typeof timestampMs === 'number' && Number.isFinite(timestampMs)) {
+    embed.setTimestamp(timestampMs);
   }
 
   return embed;

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { assertSnowflake, clampInt } from '../utils/validation.js';
+import { assertSnowflake, clampInt, sanitizeDiscordCdnUrl } from '../utils/validation.js';
 
 const GIVEAWAY_ID_RE = /^[a-f0-9-]{8,64}$/i;
 
@@ -29,6 +29,7 @@ function mapGiveawayRow(row, entryCount = 0) {
     messageId: row.message_id,
     hostId: row.host_id,
     prize: row.prize,
+    bannerUrl: row.banner_url ?? null,
     winnerCount: Number(row.winner_count),
     endsAtMs: Number(row.ends_at_ms),
     endedAtMs: row.ended_at_ms !== null && row.ended_at_ms !== undefined ? Number(row.ended_at_ms) : null,
@@ -65,10 +66,10 @@ export function drawCsprngWinners(eligibleIds, count) {
 export function createGiveawayStore(db, { nowFn = () => Date.now() } = {}) {
   const insertGiveawayStmt = db.prepare(`
     INSERT INTO guild_giveaways (
-      id, guild_id, channel_id, message_id, host_id, prize,
+      id, guild_id, channel_id, message_id, host_id, prize, banner_url,
       winner_count, ends_at_ms, status, winners_json, reroll_count, created_at, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', '[]', 0, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', '[]', 0, ?, ?)
   `);
 
   const getByIdStmt = db.prepare(`SELECT * FROM guild_giveaways WHERE id = ?`);
@@ -108,7 +109,7 @@ export function createGiveawayStore(db, { nowFn = () => Date.now() } = {}) {
   }
 
   return Object.freeze({
-    createGiveaway({ id, guildId, channelId, messageId, hostId, prize, winnerCount, endsAtMs }) {
+    createGiveaway({ id, guildId, channelId, messageId, hostId, prize, bannerUrl = null, winnerCount, endsAtMs }) {
       const gwId = assertGiveawayId(id || crypto.randomUUID());
       const gId = assertSnowflake(guildId, 'guildId');
       const cId = assertSnowflake(channelId, 'channelId');
@@ -116,6 +117,7 @@ export function createGiveawayStore(db, { nowFn = () => Date.now() } = {}) {
       const hId = assertSnowflake(hostId, 'hostId');
       const safePrize = String(prize ?? '').trim().slice(0, 256);
       if (!safePrize) throw new Error('Giveaway prize must not be empty');
+      const safeBannerUrl = sanitizeDiscordCdnUrl(bannerUrl);
       const safeWinners = clampInt(winnerCount, 1, 50, 1);
       const safeEndsAt = Number(endsAtMs);
       if (!Number.isSafeInteger(safeEndsAt) || safeEndsAt <= 0) {
@@ -131,6 +133,7 @@ export function createGiveawayStore(db, { nowFn = () => Date.now() } = {}) {
           mId,
           hId,
           safePrize,
+          safeBannerUrl,
           safeWinners,
           safeEndsAt,
           isoNow,
