@@ -1,12 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { GatewayIntentBits } from 'discord.js';
+import { Events, GatewayIntentBits } from 'discord.js';
 import { createBot } from '../src/bot.js';
 import { openDatabase } from '../src/db/database.js';
 import { createStatsStore } from '../src/db/statsStore.js';
 import { createLogger } from '../src/utils/logger.js';
 
 const FAKE_TOKEN = 'MTAwMDAwMDAwMDAwMDAwMDAwMA.aaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+test('createBot fires onActivated cleanly and suppresses shard logs after markShuttingDown', async () => {
+  const logs = [];
+  const logger = createLogger({ level: 'info', secrets: [FAKE_TOKEN], write: (l) => logs.push(JSON.parse(l)) });
+  let activatedInfo = null;
+
+  const client = createBot({
+    config: {
+      discordToken: FAKE_TOKEN,
+      godIds: new Set(['807611873313685504', '1353329176920330310']),
+      prefix: ',',
+      logLevel: 'info',
+    },
+    logger,
+    onActivated: (info) => {
+      activatedInfo = info;
+    },
+  });
+
+  client.emit(Events.ClientReady, {
+    user: { tag: 'MUSAFIR MANAGER#7921' },
+    guilds: { cache: { size: 1 } },
+  });
+
+  assert.deepEqual(activatedInfo, {
+    botTag: 'MUSAFIR MANAGER#7921',
+    guildCount: 1,
+    commandNames: ['ping'],
+    prefix: ',',
+    godCount: 2,
+  });
+
+  client.markShuttingDown();
+  client.emit(Events.ShardReconnecting, 0);
+  client.emit(Events.ShardDisconnect, {}, 0);
+  assert.equal(logs.some((e) => e.event === 'shard_reconnecting' || e.event === 'shard_disconnect'), false);
+
+  await client.destroy();
+});
 
 test('createBot tracks guild messages, ignores bot counts, and handles ping, m, and lb dm', async () => {
   const db = openDatabase(':memory:');

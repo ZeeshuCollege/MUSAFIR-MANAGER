@@ -18,7 +18,7 @@ function isTrackableGuildMessage(message) {
 /**
  * Instantiates and wires the Discord.js Client without immediately logging in (DI-friendly).
  */
-export function createBot({ config, logger, statsStore = null, commands }) {
+export function createBot({ config, logger, statsStore = null, commands, onActivated = null }) {
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
@@ -39,19 +39,34 @@ export function createBot({ config, logger, statsStore = null, commands }) {
     logger,
   });
   const handlePagination = statsStore ? createPaginationHandler({ statsStore, logger }) : null;
+  let shuttingDown = false;
+  client.markShuttingDown = () => {
+    shuttingDown = true;
+  };
 
   client.once(Events.ClientReady, (readyClient) => {
+    const commandNames = registry.list().map((cmd) => cmd.name);
     logger.info({
       event: 'bot_ready',
       botTag: readyClient.user.tag,
       guildCount: readyClient.guilds.cache.size,
-      commandCount: registry.list().length,
+      commandCount: commandNames.length,
       prefix: config.prefix,
       godCount: config.godIds.size,
     });
+    if (typeof onActivated === 'function') {
+      onActivated({
+        botTag: readyClient.user.tag,
+        guildCount: readyClient.guilds.cache.size,
+        commandNames,
+        prefix: config.prefix,
+        godCount: config.godIds.size,
+      });
+    }
   });
 
   client.on(Events.MessageCreate, (message) => {
+    if (shuttingDown) return;
     if (statsStore && isTrackableGuildMessage(message)) {
       try {
         statsStore.recordMessage({
@@ -68,7 +83,7 @@ export function createBot({ config, logger, statsStore = null, commands }) {
   });
 
   client.on(Events.InteractionCreate, (interaction) => {
-    if (!handlePagination) return;
+    if (shuttingDown || !handlePagination) return;
     void handlePagination(interaction).catch((err) => {
       logger.error({
         event: 'interaction_error',
@@ -80,14 +95,17 @@ export function createBot({ config, logger, statsStore = null, commands }) {
   });
 
   client.on(Events.ShardResume, (id, replayedEvents) => {
+    if (shuttingDown) return;
     logger.info({ event: 'shard_resume', shardId: id, replayedEvents });
   });
 
   client.on(Events.ShardDisconnect, (_event, id) => {
+    if (shuttingDown) return;
     logger.warn({ event: 'shard_disconnect', shardId: id });
   });
 
   client.on(Events.ShardReconnecting, (id) => {
+    if (shuttingDown) return;
     logger.info({ event: 'shard_reconnecting', shardId: id });
   });
 

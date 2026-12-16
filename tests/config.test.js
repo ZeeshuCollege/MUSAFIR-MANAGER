@@ -49,11 +49,20 @@ test('loadConfig handles absent GOD_IDS safely as empty Set', () => {
   assert.equal(cfg.godIds.size, 0);
 });
 
-test('loadConfig rejects DB_PATH path traversal outside project root', () => {
+test('loadConfig rejects DB_PATH and LOG_FILE path traversal outside project root', () => {
   assert.throws(
     () => loadConfig({ DISCORD_TOKEN: FAKE_TOKEN, DB_PATH: '../../etc/passwd.sqlite' }),
     /Invalid DB_PATH/
   );
-  const inWorkspace = loadConfig({ DISCORD_TOKEN: FAKE_TOKEN, DB_PATH: 'data/custom.sqlite' });
+  assert.throws(
+    () => loadConfig({ DISCORD_TOKEN: FAKE_TOKEN, LOG_FILE: '../../evil.log' }),
+    /Invalid LOG_FILE/
+  );
+  const inWorkspace = loadConfig({
+    DISCORD_TOKEN: FAKE_TOKEN,
+    DB_PATH: 'data/custom.sqlite',
+    LOG_FILE: 'logs/custom.log',
+  });
   assert.match(inWorkspace.dbPath, /data[/\\]custom\.sqlite$/);
+  assert.match(inWorkspace.logFilePath, /logs[/\\]custom\.log$/);
 });

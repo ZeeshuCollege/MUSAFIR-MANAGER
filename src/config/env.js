@@ -4,19 +4,20 @@ import dotenv from 'dotenv';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_DB_PATH = path.join(PROJECT_ROOT, 'data', 'musafir.sqlite');
+const DEFAULT_LOG_FILE = path.join(PROJECT_ROOT, 'logs', 'bot.log');
 const SNOWFLAKE_RE = /^\d{17,20}$/;
 // Discord bot token structure: base64url.base64url.hmac-segment (no whitespace)
 const DISCORD_TOKEN_RE = /^[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}$/;
 const LOG_LEVELS = new Set(['error', 'warn', 'info', 'debug']);
 
-function resolveSafeDbPath(rawDbPath) {
-  const candidate = stripOuterQuotes(rawDbPath);
-  if (!candidate) return DEFAULT_DB_PATH;
-  if (candidate === ':memory:') return ':memory:';
-  // ASVS V5.3 / CWE-22: constrain configurable DB file path inside workspace project root
+function resolvePathUnderRoot(rawPath, defaultPath, envName, { allowMemory = false } = {}) {
+  const candidate = stripOuterQuotes(rawPath);
+  if (!candidate) return defaultPath;
+  if (allowMemory && candidate === ':memory:') return ':memory:';
+  // ASVS V5.3 / CWE-22: constrain configurable file paths inside workspace project root
   const resolved = path.resolve(PROJECT_ROOT, candidate);
   if (resolved !== PROJECT_ROOT && !resolved.startsWith(PROJECT_ROOT + path.sep)) {
-    throw new Error('Invalid DB_PATH: must stay within workspace directory');
+    throw new Error(`Invalid ${envName}: must stay within workspace directory`);
   }
   return resolved;
 }
@@ -78,7 +79,8 @@ export function loadConfig(env) {
   const godIds = parseGodIds(env.GOD_IDS);
   const logLevelCandidate = stripOuterQuotes(env.LOG_LEVEL || 'info').toLowerCase();
   const logLevel = LOG_LEVELS.has(logLevelCandidate) ? logLevelCandidate : 'info';
-  const dbPath = resolveSafeDbPath(env.DB_PATH);
+  const dbPath = resolvePathUnderRoot(env.DB_PATH, DEFAULT_DB_PATH, 'DB_PATH', { allowMemory: true });
+  const logFilePath = resolvePathUnderRoot(env.LOG_FILE, DEFAULT_LOG_FILE, 'LOG_FILE');
 
   return Object.freeze({
     discordToken,
@@ -86,5 +88,6 @@ export function loadConfig(env) {
     prefix: ',',
     logLevel,
     dbPath,
+    logFilePath,
   });
 }
