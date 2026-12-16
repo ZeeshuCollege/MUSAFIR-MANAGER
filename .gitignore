@@ -25,6 +25,10 @@ coverage/
 .nyc_output/
 *.tsbuildinfo
 
+# Python Bytecode / Cache
+__pycache__/
+*.py[cod]
+
 # Local Databases, Dumps, Backups & Logs
 *.sqlite
 *.sqlite3
