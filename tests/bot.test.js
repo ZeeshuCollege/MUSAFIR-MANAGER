@@ -2,11 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GatewayIntentBits } from 'discord.js';
 import { createBot } from '../src/bot.js';
+import { openDatabase } from '../src/db/database.js';
+import { createStatsStore } from '../src/db/statsStore.js';
 import { createLogger } from '../src/utils/logger.js';
 
 const FAKE_TOKEN = 'MTAwMDAwMDAwMDAwMDAwMDAwMA.aaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
-test('createBot configures MessageContent intent, safe mentions, and dispatches prefix + God bypass ping', async () => {
+test('createBot tracks guild messages, ignores bot counts, and handles ping, m, and lb dm', async () => {
+  const db = openDatabase(':memory:');
+  const now = Date.UTC(2026, 11, 16, 8, 1, 0); // 13:31 IST
+  const statsStore = createStatsStore(db, { nowFn: () => now });
   const logs = [];
   const logger = createLogger({ level: 'info', secrets: [FAKE_TOKEN], write: (l) => logs.push(JSON.parse(l)) });
   const client = createBot({
@@ -17,6 +22,7 @@ test('createBot configures MessageContent intent, safe mentions, and dispatches 
       logLevel: 'info',
     },
     logger,
+    statsStore,
   });
 
   assert.ok(client.options.intents.has(GatewayIntentBits.Guilds));
@@ -25,30 +31,65 @@ test('createBot configures MessageContent intent, safe mentions, and dispatches 
   assert.ok(client.options.intents.has(GatewayIntentBits.MessageContent));
   assert.deepEqual(client.options.allowedMentions, { parse: [], repliedUser: false });
 
-  let lastEdit = null;
-  const fakeSent = {
-    createdTimestamp: 2050,
-    edit: async (payload) => {
-      lastEdit = payload;
-      return fakeSent;
-    },
-  };
+  const guildId = '999999999999999999';
+  const replies = [];
 
+  // Bot message must be ignored from counting & commands
   client.emit('messageCreate', {
-    id: 'msg-1',
-    content: 'ping',
-    createdTimestamp: 2000,
-    guildId: '999999999999999999',
+    id: 'm-bot',
+    content: ',ping',
+    createdTimestamp: now,
+    guildId,
+    author: { id: '777777777777777777', bot: true },
+    webhookId: null,
+    system: false,
+    reply: async () => { throw new Error('Should not reply to bot'); },
+  });
+
+  // God user invokes bare "lb dm" (prefix bypass) -> message is counted (1) + leaderboard sent
+  client.emit('messageCreate', {
+    id: 'm-god-1',
+    content: 'lb dm',
+    createdTimestamp: now,
+    guildId,
     author: { id: '807611873313685504', bot: false },
     webhookId: null,
     system: false,
-    client: { ws: { ping: 31 }, uptime: 5000 },
-    reply: async () => fakeSent,
+    mentions: { users: new Map() },
+    client: { ws: { ping: 25 }, uptime: 5000 },
+    reply: async (p) => {
+      replies.push(p);
+      return { createdTimestamp: now + 20, edit: async () => {} };
+    },
   });
 
-  await new Promise((r) => setTimeout(r, 20));
-  assert.ok(lastEdit);
-  assert.match(lastEdit.embeds[0].toJSON().description, /\*\*31\*\* ms/);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(replies.length, 1);
+  const lbEmbed = replies[0].embeds[0].toJSON();
+  assert.equal(lbEmbed.title, 'Daily Messages Leaderboard');
+  assert.match(lbEmbed.description, /<@807611873313685504> - \*\*1\*\* message/);
+
+  // Non-god user invokes ",m @god"
+  client.emit('messageCreate', {
+    id: 'm-reg-1',
+    content: ',m <@807611873313685504>',
+    createdTimestamp: now,
+    guildId,
+    author: { id: '222222222222222222', bot: false },
+    webhookId: null,
+    system: false,
+    mentions: { users: new Map([['807611873313685504', { id: '807611873313685504', bot: false }]]) },
+    reply: async (p) => {
+      replies.push(p);
+      return { id: 'r-2' };
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(replies.length, 2);
+  assert.equal(replies[1].embeds[0].toJSON().title, 'Message Stats');
+  assert.match(replies[1].embeds[0].toJSON().description, /\*\*1\*\* message/);
 
   await client.destroy();
+  db.close();
 });

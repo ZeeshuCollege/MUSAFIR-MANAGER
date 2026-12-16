@@ -1,12 +1,24 @@
 import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
-import { allCommands } from './commands/index.js';
+import { allCommands, createCommands } from './commands/index.js';
 import { createCommandRegistry } from './core/commandRegistry.js';
 import { createDispatcher } from './core/dispatcher.js';
+import { createPaginationHandler } from './interactions/paginationHandler.js';
+
+function isTrackableGuildMessage(message) {
+  return Boolean(
+    message &&
+      message.guildId &&
+      message.author &&
+      !message.author.bot &&
+      !message.webhookId &&
+      !message.system
+  );
+}
 
 /**
  * Instantiates and wires the Discord.js Client without immediately logging in (DI-friendly).
  */
-export function createBot({ config, logger, commands = allCommands }) {
+export function createBot({ config, logger, statsStore = null, commands }) {
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
@@ -18,13 +30,15 @@ export function createBot({ config, logger, commands = allCommands }) {
     allowedMentions: { parse: [], repliedUser: false },
   });
 
-  const registry = createCommandRegistry(commands);
+  const commandList = commands ?? (statsStore ? createCommands(statsStore) : allCommands);
+  const registry = createCommandRegistry(commandList);
   const dispatch = createDispatcher({
     prefix: config.prefix,
     godIds: config.godIds,
     registry,
     logger,
   });
+  const handlePagination = statsStore ? createPaginationHandler({ statsStore, logger }) : null;
 
   client.once(Events.ClientReady, (readyClient) => {
     logger.info({
@@ -38,7 +52,31 @@ export function createBot({ config, logger, commands = allCommands }) {
   });
 
   client.on(Events.MessageCreate, (message) => {
+    if (statsStore && isTrackableGuildMessage(message)) {
+      try {
+        statsStore.recordMessage({
+          guildId: message.guildId,
+          userId: message.author.id,
+          messageId: message.id,
+          timestampMs: message.createdTimestamp || Date.now(),
+        });
+      } catch (err) {
+        logger.error({ event: 'stats_record_failed', guildId: message.guildId, err });
+      }
+    }
     void dispatch(message);
+  });
+
+  client.on(Events.InteractionCreate, (interaction) => {
+    if (!handlePagination) return;
+    void handlePagination(interaction).catch((err) => {
+      logger.error({
+        event: 'interaction_error',
+        guildId: interaction?.guildId ?? 'dm',
+        userId: interaction?.user?.id ?? 'unknown',
+        err,
+      });
+    });
   });
 
   client.on(Events.ShardResume, (id, replayedEvents) => {
