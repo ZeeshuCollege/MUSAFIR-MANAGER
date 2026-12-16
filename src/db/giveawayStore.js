@@ -83,6 +83,9 @@ export function createGiveawayStore(db, { nowFn = () => Date.now() } = {}) {
   const insertEntryStmt = db.prepare(`
     INSERT OR IGNORE INTO guild_giveaway_entries (giveaway_id, user_id, entered_at_ms) VALUES (?, ?, ?)
   `);
+  const deleteEntryStmt = db.prepare(`
+    DELETE FROM guild_giveaway_entries WHERE giveaway_id = ? AND user_id = ?
+  `);
 
   const finalizeStmt = db.prepare(`
     UPDATE guild_giveaways
@@ -106,6 +109,32 @@ export function createGiveawayStore(db, { nowFn = () => Date.now() } = {}) {
       db.exec('ROLLBACK;');
       throw err;
     }
+  }
+
+  function mutateActiveEntry(giveawayId, guildId, userId, action) {
+    const gwId = assertGiveawayId(giveawayId);
+    const gId = assertSnowflake(guildId, 'guildId');
+    const uId = assertSnowflake(userId, 'userId');
+    const nowMs = nowFn();
+
+    return runInTransaction(() => {
+      const row = getByIdStmt.get(gwId);
+      if (!row || row.guild_id !== gId) {
+        return { ok: false, reason: 'not_found' };
+      }
+      if (row.status !== 'active' || nowMs >= Number(row.ends_at_ms)) {
+        return { ok: false, reason: 'ended' };
+      }
+
+      const res =
+        action === 'add'
+          ? insertEntryStmt.run(gwId, uId, nowMs)
+          : deleteEntryStmt.run(gwId, uId);
+      const entryCount = Number(countEntriesStmt.get(gwId).cnt);
+      return action === 'add'
+        ? { ok: true, added: res.changes === 1, entryCount }
+        : { ok: true, removed: res.changes === 1, entryCount };
+    });
   }
 
   return Object.freeze({
@@ -162,28 +191,11 @@ export function createGiveawayStore(db, { nowFn = () => Date.now() } = {}) {
     },
 
     addEntry({ giveawayId, guildId, userId }) {
-      const gwId = assertGiveawayId(giveawayId);
-      const gId = assertSnowflake(guildId, 'guildId');
-      const uId = assertSnowflake(userId, 'userId');
-      const nowMs = nowFn();
+      return mutateActiveEntry(giveawayId, guildId, userId, 'add');
+    },
 
-      return runInTransaction(() => {
-        const row = getByIdStmt.get(gwId);
-        if (!row || row.guild_id !== gId) {
-          return { ok: false, reason: 'not_found' };
-        }
-        if (row.status !== 'active' || nowMs >= Number(row.ends_at_ms)) {
-          return { ok: false, reason: 'ended' };
-        }
-
-        const res = insertEntryStmt.run(gwId, uId, nowMs);
-        const entryCount = Number(countEntriesStmt.get(gwId).cnt);
-        return {
-          ok: true,
-          added: res.changes === 1,
-          entryCount,
-        };
-      });
+    removeEntry({ giveawayId, guildId, userId }) {
+      return mutateActiveEntry(giveawayId, guildId, userId, 'remove');
     },
 
     listDueGiveaways(nowMs = nowFn()) {

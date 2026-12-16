@@ -33,7 +33,7 @@ export function buildGiveawayMessagePayload(giveaway) {
         : 'None (no valid entries)';
     lines.push(`• Winner(s): ${winnersText}`);
   } else {
-    lines.push('• Click 🎁 button to participate!');
+    lines.push('• React with 🎁 to participate!');
   }
 
   const embed = createUiEmbed({
@@ -46,17 +46,10 @@ export function buildGiveawayMessagePayload(giveaway) {
     color: COLORS.ROSE_PURPLE,
   });
 
-  const button = new ButtonBuilder()
-    .setCustomId(`gw:enter:${giveaway.id}`)
-    .setEmoji('🎁')
-    .setLabel(String(giveaway.entryCount ?? 0))
-    .setStyle(ButtonStyle.Secondary)
-    .setDisabled(isEnded);
-
   return buildSafeReplyPayload({
     content: isEnded ? '🎉 **Giveaway Ended** 🎉' : '🎉 **New Giveaway** 🎉',
     embeds: [embed],
-    components: [new ActionRowBuilder().addComponents(button)],
+    components: [],
   });
 }
 

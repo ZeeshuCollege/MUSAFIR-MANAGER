@@ -99,6 +99,18 @@ export function createGiveawayCommands({ giveawayStore, logger = null, nowFn = (
         throw err;
       }
 
+      if (typeof sentMessage.react === 'function') {
+        await sentMessage.react('🎁').catch((err) => {
+          logger?.warn({
+            event: 'giveaway_react_seed_failed',
+            correlationId,
+            guildId: message.guildId,
+            messageId: sentMessage.id,
+            err,
+          });
+        });
+      }
+
       logger?.info({
         event: 'giveaway_started',
         correlationId,

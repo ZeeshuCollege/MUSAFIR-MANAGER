@@ -7,7 +7,7 @@ import { parseDurationMs } from '../src/utils/duration.js';
 import { createCommandRegistry } from '../src/core/commandRegistry.js';
 import { createDispatcher } from '../src/core/dispatcher.js';
 import { createGiveawayCommands } from '../src/commands/giveaway.js';
-import { createGiveawayHandler } from '../src/interactions/giveawayHandler.js';
+import { createGiveawayReactionHandler } from '../src/events/giveawayReactionHandler.js';
 import { createGiveawayScheduler } from '../src/services/giveawayScheduler.js';
 import { createLogger } from '../src/utils/logger.js';
 import { COLORS } from '../src/ui/theme.js';
@@ -89,14 +89,23 @@ test('giveawayStore enforces duplicate entry defense, expiry, atomic finalize, a
   });
   store.addEntry({ giveawayId: gw.id, guildId: GUILD_1, userId: MEMBER_B });
 
+  // Un-reacting removes entry while active
+  store.addEntry({ giveawayId: gw.id, guildId: GUILD_1, userId: MEMBER_C });
+  assert.deepEqual(store.removeEntry({ giveawayId: gw.id, guildId: GUILD_1, userId: MEMBER_C }), {
+    ok: true,
+    removed: true,
+    entryCount: 2,
+  });
+
   // Reroll rejected while still active (flow-security F1/F5)
   const prematureReroll = store.rerollGiveaway({ guildId: GUILD_1, messageId: gw.messageId });
   assert.equal(prematureReroll.ok, false);
   assert.equal(prematureReroll.reason, 'still_active');
 
-  // Late entry rejected once endsAtMs reached even before finalize runs
+  // Late entry and post-expiry un-react rejected once endsAtMs reached
   now += 60_000;
   assert.equal(store.addEntry({ giveawayId: gw.id, guildId: GUILD_1, userId: MEMBER_C }).reason, 'ended');
+  assert.equal(store.removeEntry({ giveawayId: gw.id, guildId: GUILD_1, userId: MEMBER_B }).reason, 'ended');
 
   // Atomic finalize wins once; concurrent second finalize gets already_ended (TOCTOU safe)
   const firstEnd = store.finalizeGiveaway(gw.id);
@@ -130,7 +139,11 @@ test('gstart and greroll enforce authz, duration/winner bounds, reply-ping requi
     async send(payload) {
       sentCounter += 1;
       const msgId = `88888888888888880${sentCounter}`;
-      const record = { id: msgId, channelId: id, guildId: GUILD_1, payload, edits: [], replies: [] };
+      const record = { id: msgId, channelId: id, guildId: GUILD_1, payload, edits: [], replies: [], reactionsAdded: [] };
+      record.react = async (emoji) => {
+        record.reactionsAdded.push(emoji);
+        return { emoji };
+      };
       record.edit = async (p) => {
         record.edits.push(p);
         return record;
@@ -215,30 +228,38 @@ test('gstart and greroll enforce authz, duration/winner bounds, reply-ping requi
   assert.match(gwEmbed.description, /• Winners: 1/);
   assert.match(gwEmbed.description, /• Ends: <t:\d+:R> \(<t:\d+:f>\)/);
   assert.match(gwEmbed.description, new RegExp(`• Hosted by: <@${EVENT_MOD}>`));
-  assert.match(gwEmbed.description, /• Click 🎁 button to participate!/);
+  assert.match(gwEmbed.description, /• React with 🎁 to participate!/);
   assert.equal(gwEmbed.image.url, serverBannerUrl);
   assert.equal(gwEmbed.footer.text, 'Ends at');
   assert.ok(gwEmbed.timestamp);
   assert.deepEqual(gwMsg.payload.allowedMentions, { parse: [], repliedUser: false });
-  const enterBtn = gwMsg.payload.components[0].toJSON().components[0];
-  assert.match(enterBtn.custom_id, /^gw:enter:/);
-  assert.equal(enterBtn.label, '0');
-  const enterCustomId = enterBtn.custom_id;
+  assert.deepEqual(gwMsg.payload.components, []);
+  assert.deepEqual(gwMsg.reactionsAdded, ['🎁']);
 
-  // Member enters via giveaway button handler -> updates count to 1 & retains banner
-  const handleButton = createGiveawayHandler({ giveawayStore: store, logger });
-  const btnReplies = [];
-  await handleButton({
-    isButton: () => true,
-    customId: enterCustomId,
-    guildId: GUILD_1,
-    user: { id: MEMBER_B, bot: false },
-    message: { edit: gwMsg.edit },
-    reply: async (p) => btnReplies.push(p),
-  });
-  assert.match(btnReplies[0].content, /entered/i);
-  assert.equal(gwMsg.edits[0].components[0].toJSON().components[0].label, '1');
-  assert.equal(gwMsg.edits[0].embeds[0].toJSON().image.url, serverBannerUrl);
+  // Member joins & leaves via 🎁 reaction (bots & wrong emojis ignored; partial reaction supported)
+  const reactions = createGiveawayReactionHandler({ giveawayStore: store, logger });
+  await reactions.onReactionAdd(
+    { partial: false, emoji: { name: '🎁', id: null }, message: { id: gwMsg.id, guildId: GUILD_1 } },
+    { id: '999999999999999999', bot: true }
+  );
+  await reactions.onReactionAdd(
+    { partial: false, emoji: { name: '🔥', id: null }, message: { id: gwMsg.id, guildId: GUILD_1 } },
+    { id: MEMBER_A, bot: false }
+  );
+  await reactions.onReactionAdd(
+    { partial: false, emoji: { name: '🎁', id: null }, message: { id: gwMsg.id, guildId: GUILD_1 } },
+    { id: MEMBER_A, bot: false }
+  );
+  await reactions.onReactionRemove(
+    { partial: false, emoji: { name: '🎁', id: null }, message: { id: gwMsg.id, guildId: GUILD_1 } },
+    { id: MEMBER_A, bot: false }
+  );
+  await reactions.onReactionAdd(
+    { partial: true, emoji: { name: '🎁', id: null }, message: { id: gwMsg.id, guildId: GUILD_1 } },
+    { id: MEMBER_B, bot: false }
+  );
+  const trackedAfterReact = store.getGiveawayByMessage({ guildId: GUILD_1, messageId: gwMsg.id });
+  assert.equal(trackedAfterReact.entryCount, 1);
 
   // greroll WITHOUT reply ping -> bot asks user to reply ping a giveaway
   const noReplyPrompts = [];
@@ -260,7 +281,8 @@ test('gstart and greroll enforce authz, duration/winner bounds, reply-ping requi
   // Advance clock & run scheduler tick -> giveaway ends & announces winner safely with Giveaway Link button
   now += 15_000;
   await scheduler.tick();
-  assert.equal(gwMsg.edits.length >= 2, true);
+  assert.equal(gwMsg.edits.length >= 1, true);
+  assert.deepEqual(gwMsg.edits.at(-1).components, []);
   const endedEmbed = gwMsg.edits.at(-1).embeds[0].toJSON();
   assert.equal(gwMsg.edits.at(-1).content, '🎉 **Giveaway Ended** 🎉');
   assert.equal(endedEmbed.footer.text, 'Ended at');

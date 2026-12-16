@@ -72,7 +72,7 @@
 | Message & VC Counters + IST Windowing | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
 | SQLite Stores (`statsStore`, `vcStore`, `giveawayStore`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | `lock` & `unlock` Channel Moderation | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
-| `gstart`, `greroll` & Giveaway Entry Buttons | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
+| `gstart`, `greroll` & Giveaway Reactions (`🎁`) | 🟢 Dropped (`src/events/giveawayReactionHandler.js`) | 🟢 Commands denied (`ManageGuild`/`ManageEvents`); `🎁` reaction adds/removes entry once per active GW | 🟢 Authorized to `gstart`/`greroll` (`src/commands/giveaway.js`) | 🟢 Authorized inside guild (`GOD_IDS`) | 🟢 CSPRNG `crypto.randomInt` draws (`src/db/giveawayStore.js`), atomic `status='active'` finalize & un-react guard, $O(n)$ duration `[1s, 30d]`, `Partials.Reaction`/`Message` support (`src/bot.js`), winner-only `allowedMentions` |
 | `m`, `vc` & `lb m`/`dm`/`vc`/`dvc` | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | Pagination Buttons (`interactionCreate`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | Rate Limiter & Error Handling | N/A | ⬜ | ⬜ | ⬜ | ⬜ |

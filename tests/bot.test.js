@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Events, GatewayIntentBits } from 'discord.js';
+import { Events, GatewayIntentBits, Partials } from 'discord.js';
 import { createBot } from '../src/bot.js';
 import { openDatabase } from '../src/db/database.js';
 import { createStatsStore } from '../src/db/statsStore.js';
@@ -72,6 +72,9 @@ test('createBot tracks guild messages and voice sessions, and handles ping, m, v
   assert.ok(client.options.intents.has(GatewayIntentBits.DirectMessages));
   assert.ok(client.options.intents.has(GatewayIntentBits.MessageContent));
   assert.ok(client.options.intents.has(GatewayIntentBits.GuildVoiceStates));
+  assert.ok(client.options.intents.has(GatewayIntentBits.GuildMessageReactions));
+  assert.ok(client.options.partials.includes(Partials.Message));
+  assert.ok(client.options.partials.includes(Partials.Reaction));
   assert.deepEqual(client.options.allowedMentions, { parse: [], repliedUser: false });
 
   const guildId = '999999999999999999';

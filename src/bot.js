@@ -3,7 +3,7 @@ import { allCommands, createCommands } from './commands/index.js';
 import { createCommandRegistry } from './core/commandRegistry.js';
 import { createDispatcher } from './core/dispatcher.js';
 import { createPaginationHandler } from './interactions/paginationHandler.js';
-import { createGiveawayHandler } from './interactions/giveawayHandler.js';
+import { createGiveawayReactionHandler } from './events/giveawayReactionHandler.js';
 import { createGiveawayScheduler } from './services/giveawayScheduler.js';
 
 function isTrackableGuildMessage(message) {
@@ -36,8 +36,9 @@ export function createBot({
       GatewayIntentBits.DirectMessages,
       GatewayIntentBits.MessageContent,
       GatewayIntentBits.GuildVoiceStates,
+      GatewayIntentBits.GuildMessageReactions,
     ],
-    partials: [Partials.Channel],
+    partials: [Partials.Channel, Partials.Message, Partials.Reaction],
     allowedMentions: { parse: [], repliedUser: false },
   });
 
@@ -55,7 +56,7 @@ export function createBot({
   });
   const handlePagination =
     statsStore || vcStore ? createPaginationHandler({ statsStore, vcStore, logger }) : null;
-  const handleGiveaway = giveawayStore ? createGiveawayHandler({ giveawayStore, logger }) : null;
+  const giveawayReactions = giveawayStore ? createGiveawayReactionHandler({ giveawayStore, logger }) : null;
   const giveawayScheduler = giveawayStore
     ? createGiveawayScheduler({ giveawayStore, client, logger })
     : null;
@@ -112,17 +113,29 @@ export function createBot({
   });
 
   client.on(Events.InteractionCreate, (interaction) => {
-    if (shuttingDown) return;
-    const onError = (err) => {
+    if (shuttingDown || !handlePagination) return;
+    void handlePagination(interaction).catch((err) => {
       logger.error({
         event: 'interaction_error',
         guildId: interaction?.guildId ?? 'dm',
         userId: interaction?.user?.id ?? 'unknown',
         err,
       });
-    };
-    if (handlePagination) void handlePagination(interaction).catch(onError);
-    if (handleGiveaway) void handleGiveaway(interaction).catch(onError);
+    });
+  });
+
+  client.on(Events.MessageReactionAdd, (reaction, user) => {
+    if (shuttingDown || !giveawayReactions) return;
+    void giveawayReactions.onReactionAdd(reaction, user).catch((err) => {
+      logger.error({ event: 'giveaway_reaction_error', err });
+    });
+  });
+
+  client.on(Events.MessageReactionRemove, (reaction, user) => {
+    if (shuttingDown || !giveawayReactions) return;
+    void giveawayReactions.onReactionRemove(reaction, user).catch((err) => {
+      logger.error({ event: 'giveaway_reaction_error', err });
+    });
   });
 
   client.on(Events.VoiceStateUpdate, (oldState, newState) => {
