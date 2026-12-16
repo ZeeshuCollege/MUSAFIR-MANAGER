@@ -1,8 +1,9 @@
 import { MessageFlags } from 'discord.js';
 import { RateLimiter } from '../utils/rateLimiter.js';
 import { buildLeaderboardPayload } from '../ui/leaderboardView.js';
+import { buildLotteryListPayload } from '../ui/lotteryView.js';
 
-const LB_CUSTOM_ID_RE = /^lb-(m|dm|vc|dvc):(first|prev|close|next|last):(\d{17,20}):(\d{1,5})$/;
+const PAGE_CUSTOM_ID_RE = /^(lb-(?:m|dm|vc|dvc)|lot-list):(first|prev|close|next|last):(\d{17,20}):(\d{1,5})$/;
 
 function resolveNextPage(action, currentPage, totalPages) {
   switch (action) {
@@ -23,16 +24,17 @@ function resolveNextPage(action, currentPage, totalPages) {
  * Handles leaderboard button interactions with server-side actor verification and throttling.
  * ASVS V4.1 / V2.4: binds customId ownerId to interaction.user.id and scopes queries to guildId.
  */
-export function createPaginationHandler({ statsStore, vcStore = null, logger, rateLimiter }) {
+export function createPaginationHandler({ statsStore, vcStore = null, lotteryStore = null, logger, rateLimiter }) {
   const buttonLimiter = rateLimiter ?? new RateLimiter({ windowMs: 4000, maxRequests: 6 });
 
   return async function handleInteraction(interaction) {
     if (!interaction?.isButton?.()) return;
 
-    const match = LB_CUSTOM_ID_RE.exec(String(interaction.customId ?? ''));
+    const match = PAGE_CUSTOM_ID_RE.exec(String(interaction.customId ?? ''));
     if (!match) return;
 
-    const [, mode, action, ownerId, rawPage] = match;
+    const [, namespace, action, ownerId, rawPage] = match;
+    const mode = namespace.startsWith('lb-') ? namespace.slice(3) : namespace;
 
     if (!interaction.guildId) {
       await interaction.reply({
@@ -69,6 +71,26 @@ export function createPaginationHandler({ statsStore, vcStore = null, logger, ra
 
     if (action === 'close') {
       await interaction.update({ components: [] });
+      return;
+    }
+
+    if (namespace === 'lot-list') {
+      if (!lotteryStore) return;
+      const currentData = lotteryStore.listWinners({
+        guildId: interaction.guildId,
+        page: Number.parseInt(rawPage, 10),
+        pageSize: 10,
+      });
+      const targetPage = resolveNextPage(action, currentData.page, currentData.totalPages);
+      const updatedData =
+        targetPage === currentData.page
+          ? currentData
+          : lotteryStore.listWinners({
+              guildId: interaction.guildId,
+              page: targetPage,
+              pageSize: 10,
+            });
+      await interaction.update(buildLotteryListPayload({ data: updatedData, ownerId }));
       return;
     }
 

@@ -1,0 +1,417 @@
+import crypto from 'node:crypto';
+import { ChannelType, PermissionFlagsBits } from 'discord.js';
+import { BOT_BRAND, COLORS, formatBadge } from '../ui/theme.js';
+import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
+import {
+  buildLotteryConfirmPayload,
+  buildLotteryDrawPayload,
+  buildLotteryListPayload,
+  buildLotteryRerollPayload,
+  buildLotteryTicketPayload,
+} from '../ui/lotteryView.js';
+import { MAX_LOTTERY_POSITION } from '../db/lotteryStore.js';
+import { sanitizeSecretText } from '../utils/logger.js';
+import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
+
+const POSITION_RE = /^\d{1,3}$/;
+const CONFIRM_TTL_MS = 60_000;
+const MAX_PENDING_CONFIRMS = 500;
+
+function buildErrorEmbed(title, subtitle, prefix) {
+  return buildSafeReplyPayload({
+    embeds: [
+      createUiEmbed({
+        title,
+        subtitle,
+        footerLeft: `Prefix: ${prefix}`,
+        footerRight: BOT_BRAND,
+        color: COLORS.ROSE_ERROR,
+      }),
+    ],
+  });
+}
+
+function prunePendingConfirms(pendingConfirms, nowMs) {
+  for (const [id, entry] of pendingConfirms) {
+    if (entry.expiresAtMs <= nowMs) pendingConfirms.delete(id);
+  }
+  while (pendingConfirms.size >= MAX_PENDING_CONFIRMS) {
+    const oldestKey = pendingConfirms.keys().next().value;
+    if (!oldestKey) break;
+    pendingConfirms.delete(oldestKey);
+  }
+}
+
+async function resolveWinnerContext(guild, userId) {
+  const member =
+    guild?.members?.cache?.get?.(userId) ?? (await guild?.members?.fetch?.(userId).catch(() => null));
+  const vcChannelId =
+    guild?.voiceStates?.cache?.get?.(userId)?.channelId ?? member?.voice?.channelId ?? null;
+  const rawAvatar = member?.displayAvatarURL?.() ?? member?.user?.displayAvatarURL?.() ?? null;
+  return {
+    vcChannelId,
+    avatarURL: sanitizeDiscordCdnUrl(rawAvatar),
+  };
+}
+
+/**
+ * Creates the 6 lottery management & participation commands:
+ * `start`, `end`, `claim`, `draw <position>`, `reroll <position>`, and `list`.
+ */
+export function createLotteryCommands({
+  lotteryStore,
+  pendingConfirms = new Map(),
+  logger = null,
+  nowFn = () => Date.now(),
+}) {
+  function createConfirmationCommand(action) {
+    const isStart = action === 'start';
+    return {
+      name: action,
+      aliases: [],
+      description: isStart ? 'Ask confirmation to start a new lottery' : 'Ask confirmation to end the active lottery',
+      guildOnly: true,
+      godOnly: false,
+      anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
+      cooldownMs: 3000,
+
+      async execute({ message, prefix }) {
+        const active = lotteryStore.getActiveLottery(message.guildId);
+        if (isStart && active) {
+          await message.reply(
+            buildErrorEmbed(
+              'Lottery Already Active',
+              `A lottery is already active in this server. End it with \`${prefix}end\` first.`,
+              prefix
+            )
+          );
+          return;
+        }
+        if (!isStart && !active) {
+          await message.reply(
+            buildErrorEmbed('No Active Lottery', 'There is no active lottery to end right now.', prefix)
+          );
+          return;
+        }
+
+        const nowMs = nowFn();
+        prunePendingConfirms(pendingConfirms, nowMs);
+        const confirmId = crypto.randomUUID();
+        pendingConfirms.set(confirmId, {
+          action,
+          guildId: message.guildId,
+          channelId: message.channel?.id ?? message.channelId,
+          actorId: message.author.id,
+          prefix,
+          expiresAtMs: nowMs + CONFIRM_TTL_MS,
+        });
+
+        await message.reply(
+          buildLotteryConfirmPayload({
+            action,
+            confirmId,
+            ownerId: message.author.id,
+          })
+        );
+      },
+    };
+  }
+
+  const claim = {
+    name: 'claim',
+    aliases: [],
+    description: 'Claim a lottery ticket via DM or private thread under the lottery channel',
+    guildOnly: true,
+    godOnly: false,
+    cooldownMs: 3000,
+
+    async execute({ message, prefix, correlationId }) {
+      const claimRes = lotteryStore.claimTicket({
+        guildId: message.guildId,
+        userId: message.author.id,
+      });
+
+      if (!claimRes.ok) {
+        await message.reply(
+          buildErrorEmbed(
+            'No Active Lottery',
+            'There is currently no active lottery open for ticket claims.',
+            prefix
+          )
+        );
+        return;
+      }
+
+      if (claimRes.alreadyClaimed) {
+        if (claimRes.ticket.deliveryMethod !== 'pending') {
+          await message.react('✅').catch(() => {});
+          await message.reply(
+            buildSafeReplyPayload({
+              embeds: [
+                createUiEmbed({
+                  title: 'Ticket Already Claimed',
+                  subtitle: 'You have already claimed your ticket for this lottery. Check your DMs or private ticket thread.',
+                  footerLeft: `Prefix: ${prefix}`,
+                  footerRight: BOT_BRAND,
+                  color: COLORS.ROSE_PURPLE,
+                }),
+              ],
+            })
+          );
+          return;
+        }
+      }
+
+      const { lottery, ticket } = claimRes;
+      const ticketPayload = buildLotteryTicketPayload({
+        guildName: message.guild?.name ?? 'this server',
+        ticketNumber: ticket.ticketNumber,
+        userId: message.author.id,
+      });
+
+      let deliveredVia = null;
+      let threadId = null;
+
+      try {
+        await message.author.send(ticketPayload);
+        deliveredVia = 'dm';
+      } catch {
+        // Fallback: create a strictly private thread under the lottery channel for bot + user only
+        try {
+          const cachedChannel = message.guild?.channels?.cache?.get?.(lottery.channelId);
+          const lotteryChannel =
+            cachedChannel ??
+            (await message.guild?.channels?.fetch?.(lottery.channelId).catch(() => null));
+          if (lotteryChannel && typeof lotteryChannel.threads?.create === 'function') {
+            const safeSlug = sanitizeSecretText(message.author?.username ?? message.author.id)
+              .replace(/[^a-z0-9_-]/gi, '')
+              .slice(0, 24) || 'member';
+            const thread = await lotteryChannel.threads.create({
+              name: `ticket-${ticket.ticketNumber}-${safeSlug}`.slice(0, 90),
+              type: ChannelType.PrivateThread,
+              invitable: false,
+              reason: sanitizeSecretText(`Lottery ticket #${ticket.ticketNumber} (${message.author.id})`).slice(0, 512),
+            });
+            if (typeof thread.members?.add === 'function') {
+              await thread.members.add(message.author.id);
+            }
+            await thread.send(ticketPayload);
+            deliveredVia = 'thread';
+            threadId = thread.id;
+          }
+        } catch (threadErr) {
+          logger?.warn({
+            event: 'lottery_thread_fallback_failed',
+            correlationId,
+            guildId: message.guildId,
+            lotteryId: lottery.id,
+            userId: message.author.id,
+            err: threadErr,
+          });
+        }
+      }
+
+      if (!deliveredVia) {
+        lotteryStore.rollbackPendingTicket({ lotteryId: lottery.id, userId: message.author.id });
+        await message.reply(
+          buildErrorEmbed(
+            'Ticket Delivery Failed',
+            'Your DMs are closed and I could not create a private ticket thread in the lottery channel.',
+            prefix
+          )
+        );
+        return;
+      }
+
+      lotteryStore.markTicketDelivered({
+        lotteryId: lottery.id,
+        userId: message.author.id,
+        deliveryMethod: deliveredVia,
+        threadId,
+      });
+
+      await message.react('✅').catch(() => {});
+
+      logger?.info({
+        event: 'lottery_ticket_claimed',
+        correlationId,
+        guildId: message.guildId,
+        lotteryId: lottery.id,
+        userId: message.author.id,
+        ticketNumber: ticket.ticketNumber,
+        deliveryMethod: deliveredVia,
+      });
+    },
+  };
+
+  function parsePositionArg(rawArg) {
+    const s = String(rawArg ?? '').trim();
+    if (!POSITION_RE.test(s)) return null;
+    const pos = Number.parseInt(s, 10);
+    return pos >= 1 && pos <= MAX_LOTTERY_POSITION ? pos : null;
+  }
+
+  const draw = {
+    name: 'draw',
+    aliases: [],
+    description: 'Draw a random winner for a lottery position: draw <position>',
+    guildOnly: true,
+    godOnly: false,
+    anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
+    cooldownMs: 2000,
+
+    async execute({ message, args, prefix, invokedBy, correlationId }) {
+      const position = parsePositionArg(args[0]);
+      if (!position) {
+        await message.reply(
+          buildErrorEmbed(
+            'Invalid Position',
+            `Specify a position between \`1\` and \`${MAX_LOTTERY_POSITION}\`, e.g. \`${prefix}draw 1\`.`,
+            prefix
+          )
+        );
+        return;
+      }
+
+      const res = lotteryStore.drawPosition({ guildId: message.guildId, position });
+      if (!res.ok) {
+        const msgMap = {
+          no_lottery: ['No Lottery Found', `Start a lottery first using \`${prefix}start\`.`],
+          already_drawn: [
+            'Position Already Drawn',
+            `Position #${position} already has winner <@${res.existingWinner?.userId}> (Ticket #${res.existingWinner?.ticketNumber}). Use \`${prefix}reroll ${position}\` instead.`,
+          ],
+          no_eligible_tickets: [
+            'No Eligible Tickets',
+            'There are no remaining unclaimed-win tickets available for this draw.',
+          ],
+        };
+        const [title, subtitle] = msgMap[res.reason] ?? ['Draw Failed', 'Could not draw a winner for that position.'];
+        await message.reply(buildErrorEmbed(title, subtitle, prefix));
+        return;
+      }
+
+      const { vcChannelId, avatarURL } = await resolveWinnerContext(message.guild, res.winner.userId);
+      logger?.info({
+        event: 'lottery_position_drawn',
+        correlationId,
+        guildId: message.guildId,
+        lotteryId: res.lottery.id,
+        position,
+        winnerId: res.winner.userId,
+        ticketNumber: res.winner.ticketNumber,
+        invokedBy,
+      });
+
+      await message.reply(
+        buildLotteryDrawPayload({
+          position,
+          winner: res.winner,
+          vcChannelId,
+          avatarURL,
+          timestampMs: nowFn(),
+        })
+      );
+    },
+  };
+
+  const reroll = {
+    name: 'reroll',
+    aliases: [],
+    description: 'Reroll the winner for a drawn lottery position: reroll <position>',
+    guildOnly: true,
+    godOnly: false,
+    anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
+    cooldownMs: 2000,
+
+    async execute({ message, args, prefix, invokedBy, correlationId }) {
+      const position = parsePositionArg(args[0]);
+      if (!position) {
+        await message.reply(
+          buildErrorEmbed(
+            'Invalid Position',
+            `Specify a position between \`1\` and \`${MAX_LOTTERY_POSITION}\`, e.g. \`${prefix}reroll 1\`.`,
+            prefix
+          )
+        );
+        return;
+      }
+
+      const res = lotteryStore.rerollPosition({ guildId: message.guildId, position });
+      if (!res.ok) {
+        const msgMap = {
+          no_lottery: ['No Lottery Found', `Start a lottery first using \`${prefix}start\`.`],
+          not_drawn: [
+            'Position Not Drawn',
+            `No winner has been drawn for Position #${position} yet. Run \`${prefix}draw ${position}\` first.`,
+          ],
+          no_eligible_tickets: [
+            'No Eligible Tickets',
+            'There are no remaining eligible ticket holders to reroll to.',
+          ],
+        };
+        const [title, subtitle] = msgMap[res.reason] ?? ['Reroll Failed', 'Could not reroll that position.'];
+        await message.reply(buildErrorEmbed(title, subtitle, prefix));
+        return;
+      }
+
+      const { vcChannelId, avatarURL } = await resolveWinnerContext(message.guild, res.winner.userId);
+      logger?.info({
+        event: 'lottery_position_rerolled',
+        correlationId,
+        guildId: message.guildId,
+        lotteryId: res.lottery.id,
+        position,
+        previousWinnerId: res.previousWinner.userId,
+        winnerId: res.winner.userId,
+        ticketNumber: res.winner.ticketNumber,
+        invokedBy,
+      });
+
+      await message.reply(
+        buildLotteryRerollPayload({
+          position,
+          previousWinner: res.previousWinner,
+          winner: res.winner,
+          vcChannelId,
+          avatarURL,
+          timestampMs: nowFn(),
+        })
+      );
+    },
+  };
+
+  const list = {
+    name: 'list',
+    aliases: [],
+    description: 'List all lottery winners ordered by position',
+    guildOnly: true,
+    godOnly: false,
+    cooldownMs: 3000,
+
+    async execute({ message, prefix }) {
+      const data = lotteryStore.listWinners({ guildId: message.guildId, page: 1, pageSize: 10 });
+      if (!data.lottery) {
+        await message.reply(
+          buildErrorEmbed(
+            'No Lottery Found',
+            `No lottery has been started yet in this server. Use \`${prefix}start\` to begin one.`,
+            prefix
+          )
+        );
+        return;
+      }
+
+      await message.reply(buildLotteryListPayload({ data, ownerId: message.author.id }));
+    },
+  };
+
+  return [
+    createConfirmationCommand('start'),
+    createConfirmationCommand('end'),
+    claim,
+    draw,
+    reroll,
+    list,
+  ];
+}

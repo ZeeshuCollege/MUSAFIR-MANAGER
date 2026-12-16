@@ -128,7 +128,7 @@ export function createGiveawayCommands({ giveawayStore, logger = null, nowFn = (
 
   const greroll = {
     name: 'greroll',
-    aliases: ['reroll'],
+    aliases: [],
     description: 'Reroll an ended giveaway by replying to the giveaway message',
     guildOnly: true,
     godOnly: false,

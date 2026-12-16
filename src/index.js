@@ -4,6 +4,7 @@ import { openDatabase } from './db/database.js';
 import { createStatsStore } from './db/statsStore.js';
 import { createVcStore } from './db/vcStore.js';
 import { createGiveawayStore } from './db/giveawayStore.js';
+import { createLotteryStore } from './db/lotteryStore.js';
 import { createBot } from './bot.js';
 
 function main() {
@@ -26,12 +27,14 @@ function main() {
   const statsStore = createStatsStore(db);
   const vcStore = createVcStore(db);
   const giveawayStore = createGiveawayStore(db);
+  const lotteryStore = createLotteryStore(db);
   const client = createBot({
     config,
     logger,
     statsStore,
     vcStore,
     giveawayStore,
+    lotteryStore,
     onActivated: (info) => {
       process.stdout.write(formatActivationBanner(info));
     },

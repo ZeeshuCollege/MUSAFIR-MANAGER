@@ -106,6 +106,49 @@ CREATE TABLE IF NOT EXISTS guild_giveaway_entries (
   PRIMARY KEY (giveaway_id, user_id),
   FOREIGN KEY (giveaway_id) REFERENCES guild_giveaways (id) ON DELETE CASCADE
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS guild_lotteries (
+  id TEXT NOT NULL PRIMARY KEY,
+  guild_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  host_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
+  started_at_ms INTEGER NOT NULL CHECK (started_at_ms > 0),
+  ended_at_ms INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_lottery_one_active
+  ON guild_lotteries (guild_id)
+  WHERE status = 'active';
+
+CREATE INDEX IF NOT EXISTS idx_lottery_guild_latest
+  ON guild_lotteries (guild_id, started_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS guild_lottery_tickets (
+  lottery_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  ticket_number INTEGER NOT NULL CHECK (ticket_number >= 1),
+  delivery_method TEXT NOT NULL DEFAULT 'pending' CHECK (delivery_method IN ('pending', 'dm', 'thread')),
+  thread_id TEXT,
+  claimed_at_ms INTEGER NOT NULL CHECK (claimed_at_ms > 0),
+  PRIMARY KEY (lottery_id, user_id),
+  UNIQUE (lottery_id, ticket_number),
+  FOREIGN KEY (lottery_id) REFERENCES guild_lotteries (id) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS guild_lottery_winners (
+  lottery_id TEXT NOT NULL,
+  position INTEGER NOT NULL CHECK (position >= 1 AND position <= 50),
+  user_id TEXT NOT NULL,
+  ticket_number INTEGER NOT NULL CHECK (ticket_number >= 1),
+  reroll_count INTEGER NOT NULL DEFAULT 0 CHECK (reroll_count >= 0),
+  drawn_at_ms INTEGER NOT NULL CHECK (drawn_at_ms > 0),
+  PRIMARY KEY (lottery_id, position),
+  UNIQUE (lottery_id, user_id),
+  FOREIGN KEY (lottery_id) REFERENCES guild_lotteries (id) ON DELETE CASCADE
+) STRICT;
 `;
 
 function ensureColumns(db, tableName, columnDefs) {

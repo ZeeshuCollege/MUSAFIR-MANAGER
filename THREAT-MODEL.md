@@ -62,6 +62,9 @@
 | **T-16** | Tampering / Unfair Draw | Weak RNG (`Math.random()`), multi-entry spam, post-expiry entry, or concurrent TOCTOU double-finalization skews giveaway draws | Critical | `flow-security`, `crypto-review`, `sqlite-development` | Draws use `crypto.randomInt`; SQLite `PRIMARY KEY (giveaway_id, user_id)` prevents multi-entry; conditional `UPDATE ... WHERE id = ? AND status = 'active'` prevents TOCTOU double-finalize; late entries fail closed. |
 | **T-17** | Elevation / IDOR | Regular member starts/rerolls giveaway, spoofs cross-guild reply reference on `greroll`, or pings `@everyone`/`@here` inside giveaway `<prize>` | High | `auth-review`, `flow-security`, `injection-flaws` | `gstart`/`greroll` require `ManageGuild` or `ManageEvents` (or `GOD_IDS`); `greroll` requires in-guild reply target to an `ended` giveaway; `allowedMentions: { parse: [], users: winnerIds, repliedUser: false }` prevents mass/role pings. |
 | **T-18** | Denial of Service | Unbounded `<duration>` triggers 32-bit Node `setTimeout` overflow, `<winners>` DoS loop, or ReDoS stalls parsing; bot restart drops active giveaway | Medium | `securability-engineering`, `availability` | Duration parsed in linear $O(n)$ bounded `[1s, 30d]`; winners clamped `[1, 50]`; prize capped `256` chars; SQLite-backed scheduler resumes active giveaways on restart without 32-bit timer overflow. |
+| **T-19** | Elevation / Replay | Unauthorized user clicks `Yes`/`No` on `start`/`end` confirmation, stale mod clicks after demotion, or replay creates duplicate active lotteries | High | `auth-review`, `flow-security` | Pending confirmation (`confirmId`) verifies `actorId === user.id`, `guildId`, live `ManageGuild`/`ManageEvents`/`GOD_IDS`, and single-use consumption; SQLite partial unique index `WHERE status = 'active'` enforces `<= 1` active lottery per guild. |
+| **T-20** | Tampering / Info Exposure | Double-claim race condition (`TOCTOU`), public ticket leak, unauthorized thread member invites, or phantom registration when DM & thread both fail | High | `flow-security`, `data-exposure`, `sqlite-development` | Sequential ticket allocated inside `BEGIN IMMEDIATE` with `PK(lottery_id, user_id)`; private fallback threads set `PrivateThread` + `invitable: false` under lottery channel and add only target user; failed DM+thread rolls back ticket row & omits `✅` reaction. |
+| **T-21** | Tampering / Unfair Draw | Weak RNG, duplicate user winning multiple positions, overwriting drawn position without `reroll`, or rerolling undrawn position | Critical | `flow-security`, `crypto-review`, `sqlite-development` | Draws use `crypto.randomInt`; `PK(lottery_id, position)` + `UNIQUE(lottery_id, user_id)` enforce 1 win per user & position; `draw` rejects already-drawn positions; `reroll` rejects undrawn positions & excludes current winners. |
 
 ## 5. Pre-Seeded Actor × Surface Coverage Matrix (Audit Contract)
 
@@ -70,9 +73,10 @@
 | `.env` / Startup Config | N/A | N/A | N/A | N/A | ⬜ |
 | Prefix Parser & Bypass (`messageCreate`) | ⬜ | ⬜ | ⬜ | ⬜ | N/A |
 | Message & VC Counters + IST Windowing | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
-| SQLite Stores (`statsStore`, `vcStore`, `giveawayStore`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
+| SQLite Stores (`statsStore`, `vcStore`, `giveawayStore`, `lotteryStore`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | `lock` & `unlock` Channel Moderation | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
 | `gstart`, `greroll` & Giveaway Reactions (`🎁`) | 🟢 Dropped (`src/events/giveawayReactionHandler.js`) | 🟢 Commands denied (`ManageGuild`/`ManageEvents`); `🎁` reaction adds/removes entry once per active GW | 🟢 Authorized to `gstart`/`greroll` (`src/commands/giveaway.js`) | 🟢 Authorized inside guild (`GOD_IDS`) | 🟢 CSPRNG `crypto.randomInt` draws (`src/db/giveawayStore.js`), atomic `status='active'` finalize & un-react guard, $O(n)$ duration `[1s, 30d]`, `Partials.Reaction`/`Message` support (`src/bot.js`), winner-only `allowedMentions` |
+| Lottery (`start`/`end`/`claim`/`draw`/`reroll`/`list`) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ |
 | `m`, `vc` & `lb m`/`dm`/`vc`/`dvc` | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | Pagination Buttons (`interactionCreate`) | N/A | ⬜ | ⬜ | ⬜ | ⬜ |
 | Rate Limiter & Error Handling | N/A | ⬜ | ⬜ | ⬜ | ⬜ |

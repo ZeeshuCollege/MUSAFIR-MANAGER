@@ -1,0 +1,321 @@
+import crypto from 'node:crypto';
+import { assertSnowflake, clampInt } from '../utils/validation.js';
+import { drawCsprngWinners } from './giveawayStore.js';
+
+export const MAX_LOTTERY_POSITION = 50;
+
+/**
+ * Formats integer positions as English ordinals (1 -> 1st, 2 -> 2nd, 11 -> 11th).
+ * @param {number} n
+ * @returns {string}
+ */
+export function formatOrdinal(n) {
+  const num = Number(n);
+  const mod100 = num % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${num}th`;
+  switch (num % 10) {
+    case 1:
+      return `${num}st`;
+    case 2:
+      return `${num}nd`;
+    case 3:
+      return `${num}rd`;
+    default:
+      return `${num}th`;
+  }
+}
+
+function mapLotteryRow(row, ticketCount = 0, winnerCount = 0) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    guildId: row.guild_id,
+    channelId: row.channel_id,
+    hostId: row.host_id,
+    status: row.status,
+    startedAtMs: Number(row.started_at_ms),
+    endedAtMs: row.ended_at_ms !== null && row.ended_at_ms !== undefined ? Number(row.ended_at_ms) : null,
+    ticketCount: Number(ticketCount),
+    winnerCount: Number(winnerCount),
+  };
+}
+
+function mapTicketRow(row) {
+  if (!row) return null;
+  return {
+    lotteryId: row.lottery_id,
+    userId: row.user_id,
+    ticketNumber: Number(row.ticket_number),
+    deliveryMethod: row.delivery_method,
+    threadId: row.thread_id ?? null,
+    claimedAtMs: Number(row.claimed_at_ms),
+  };
+}
+
+function mapWinnerRow(row) {
+  if (!row) return null;
+  return {
+    lotteryId: row.lottery_id,
+    position: Number(row.position),
+    userId: row.user_id,
+    ticketNumber: Number(row.ticket_number),
+    rerollCount: Number(row.reroll_count ?? 0),
+    drawnAtMs: Number(row.drawn_at_ms),
+  };
+}
+
+/**
+ * Parameterized, guild-scoped SQLite store for Lottery lifecycle, unique sequential tickets,
+ * CSPRNG positional draws & rerolls, and atomic rollback on failed ticket delivery.
+ */
+export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
+  const getActiveStmt = db.prepare(`SELECT * FROM guild_lotteries WHERE guild_id = ? AND status = 'active'`);
+  const getLatestStmt = db.prepare(`
+    SELECT * FROM guild_lotteries WHERE guild_id = ? ORDER BY started_at_ms DESC LIMIT 1
+  `);
+  const insertLotteryStmt = db.prepare(`
+    INSERT INTO guild_lotteries (id, guild_id, channel_id, host_id, status, started_at_ms, created_at, updated_at)
+    VALUES (?, ?, ?, ?, 'active', ?, ?, ?)
+  `);
+  const endLotteryStmt = db.prepare(`
+    UPDATE guild_lotteries SET status = 'ended', ended_at_ms = ?, updated_at = ?
+    WHERE id = ? AND guild_id = ? AND status = 'active'
+  `);
+
+  const countTicketsStmt = db.prepare(`SELECT COUNT(*) AS cnt FROM guild_lottery_tickets WHERE lottery_id = ?`);
+  const getTicketByUserStmt = db.prepare(`
+    SELECT * FROM guild_lottery_tickets WHERE lottery_id = ? AND user_id = ?
+  `);
+  const nextTicketNumStmt = db.prepare(`
+    SELECT COALESCE(MAX(ticket_number), 0) + 1 AS next_num FROM guild_lottery_tickets WHERE lottery_id = ?
+  `);
+  const insertTicketStmt = db.prepare(`
+    INSERT INTO guild_lottery_tickets (lottery_id, user_id, ticket_number, delivery_method, claimed_at_ms)
+    VALUES (?, ?, ?, 'pending', ?)
+  `);
+  const markDeliveredStmt = db.prepare(`
+    UPDATE guild_lottery_tickets SET delivery_method = ?, thread_id = ?
+    WHERE lottery_id = ? AND user_id = ?
+  `);
+  const deleteTicketStmt = db.prepare(`
+    DELETE FROM guild_lottery_tickets WHERE lottery_id = ? AND user_id = ?
+  `);
+
+  const listEligibleTicketsStmt = db.prepare(`
+    SELECT t.user_id, t.ticket_number
+    FROM guild_lottery_tickets t
+    WHERE t.lottery_id = ?
+      AND NOT EXISTS (
+        SELECT 1 FROM guild_lottery_winners w WHERE w.lottery_id = t.lottery_id AND w.user_id = t.user_id
+      )
+    ORDER BY t.ticket_number ASC
+  `);
+  const countWinnersStmt = db.prepare(`SELECT COUNT(*) AS cnt FROM guild_lottery_winners WHERE lottery_id = ?`);
+  const getWinnerByPosStmt = db.prepare(`
+    SELECT * FROM guild_lottery_winners WHERE lottery_id = ? AND position = ?
+  `);
+  const listWinnersStmt = db.prepare(`
+    SELECT * FROM guild_lottery_winners WHERE lottery_id = ? ORDER BY position ASC
+  `);
+  const insertWinnerStmt = db.prepare(`
+    INSERT INTO guild_lottery_winners (lottery_id, position, user_id, ticket_number, reroll_count, drawn_at_ms)
+    VALUES (?, ?, ?, ?, 0, ?)
+  `);
+  const updateWinnerStmt = db.prepare(`
+    UPDATE guild_lottery_winners
+    SET user_id = ?, ticket_number = ?, reroll_count = reroll_count + 1, drawn_at_ms = ?
+    WHERE lottery_id = ? AND position = ?
+  `);
+
+  function runInTransaction(fn) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const result = fn();
+      db.exec('COMMIT;');
+      return result;
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  return Object.freeze({
+    getActiveLottery(guildId) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const row = getActiveStmt.get(gId);
+      if (!row) return null;
+      return mapLotteryRow(row, countTicketsStmt.get(row.id).cnt, countWinnersStmt.get(row.id).cnt);
+    },
+
+    getLatestLottery(guildId) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const row = getLatestStmt.get(gId);
+      if (!row) return null;
+      return mapLotteryRow(row, countTicketsStmt.get(row.id).cnt, countWinnersStmt.get(row.id).cnt);
+    },
+
+    startLottery({ guildId, channelId, hostId }) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const cId = assertSnowflake(channelId, 'channelId');
+      const hId = assertSnowflake(hostId, 'hostId');
+      const nowMs = nowFn();
+      const isoNow = new Date(nowMs).toISOString();
+      const lotteryId = crypto.randomUUID();
+
+      return runInTransaction(() => {
+        if (getActiveStmt.get(gId)) {
+          return { ok: false, reason: 'already_active' };
+        }
+        insertLotteryStmt.run(lotteryId, gId, cId, hId, nowMs, isoNow, isoNow);
+        const created = getActiveStmt.get(gId);
+        return { ok: true, lottery: mapLotteryRow(created, 0, 0) };
+      });
+    },
+
+    endLottery({ guildId }) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const nowMs = nowFn();
+      const isoNow = new Date(nowMs).toISOString();
+
+      return runInTransaction(() => {
+        const active = getActiveStmt.get(gId);
+        if (!active) return { ok: false, reason: 'no_active_lottery' };
+
+        const res = endLotteryStmt.run(nowMs, isoNow, active.id, gId);
+        if (res.changes !== 1) return { ok: false, reason: 'no_active_lottery' };
+
+        const ended = getLatestStmt.get(gId);
+        return {
+          ok: true,
+          lottery: mapLotteryRow(ended, countTicketsStmt.get(ended.id).cnt, countWinnersStmt.get(ended.id).cnt),
+        };
+      });
+    },
+
+    claimTicket({ guildId, userId }) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const uId = assertSnowflake(userId, 'userId');
+      const nowMs = nowFn();
+
+      return runInTransaction(() => {
+        const active = getActiveStmt.get(gId);
+        if (!active) return { ok: false, reason: 'no_active_lottery' };
+
+        const existing = getTicketByUserStmt.get(active.id, uId);
+        if (existing) {
+          return {
+            ok: true,
+            alreadyClaimed: true,
+            lottery: mapLotteryRow(active, countTicketsStmt.get(active.id).cnt, countWinnersStmt.get(active.id).cnt),
+            ticket: mapTicketRow(existing),
+          };
+        }
+
+        const nextNum = Number(nextTicketNumStmt.get(active.id).next_num);
+        insertTicketStmt.run(active.id, uId, nextNum, nowMs);
+        const created = getTicketByUserStmt.get(active.id, uId);
+        return {
+          ok: true,
+          alreadyClaimed: false,
+          lottery: mapLotteryRow(active, countTicketsStmt.get(active.id).cnt, countWinnersStmt.get(active.id).cnt),
+          ticket: mapTicketRow(created),
+        };
+      });
+    },
+
+    markTicketDelivered({ lotteryId, userId, deliveryMethod, threadId = null }) {
+      const uId = assertSnowflake(userId, 'userId');
+      const method = deliveryMethod === 'dm' ? 'dm' : 'thread';
+      const safeThreadId = threadId ? assertSnowflake(threadId, 'threadId') : null;
+      markDeliveredStmt.run(method, safeThreadId, String(lotteryId), uId);
+    },
+
+    rollbackPendingTicket({ lotteryId, userId }) {
+      const uId = assertSnowflake(userId, 'userId');
+      deleteTicketStmt.run(String(lotteryId), uId);
+    },
+
+    drawPosition({ guildId, position }) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const pos = clampInt(position, 1, MAX_LOTTERY_POSITION, 0);
+      if (pos < 1) return { ok: false, reason: 'invalid_position' };
+      const nowMs = nowFn();
+
+      return runInTransaction(() => {
+        const lottery = getLatestStmt.get(gId);
+        if (!lottery) return { ok: false, reason: 'no_lottery' };
+
+        const existingWinner = getWinnerByPosStmt.get(lottery.id, pos);
+        if (existingWinner) {
+          return { ok: false, reason: 'already_drawn', existingWinner: mapWinnerRow(existingWinner) };
+        }
+
+        const eligible = listEligibleTicketsStmt.all(lottery.id);
+        if (eligible.length === 0) return { ok: false, reason: 'no_eligible_tickets' };
+
+        const [pickedId] = drawCsprngWinners(eligible.map((r) => r.user_id), 1);
+        const pickedTicket = eligible.find((r) => r.user_id === pickedId);
+        insertWinnerStmt.run(lottery.id, pos, pickedId, Number(pickedTicket.ticket_number), nowMs);
+
+        return {
+          ok: true,
+          lottery: mapLotteryRow(lottery, countTicketsStmt.get(lottery.id).cnt, countWinnersStmt.get(lottery.id).cnt),
+          winner: mapWinnerRow(getWinnerByPosStmt.get(lottery.id, pos)),
+        };
+      });
+    },
+
+    rerollPosition({ guildId, position }) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const pos = clampInt(position, 1, MAX_LOTTERY_POSITION, 0);
+      if (pos < 1) return { ok: false, reason: 'invalid_position' };
+      const nowMs = nowFn();
+
+      return runInTransaction(() => {
+        const lottery = getLatestStmt.get(gId);
+        if (!lottery) return { ok: false, reason: 'no_lottery' };
+
+        const prevWinner = getWinnerByPosStmt.get(lottery.id, pos);
+        if (!prevWinner) return { ok: false, reason: 'not_drawn' };
+
+        const eligible = listEligibleTicketsStmt.all(lottery.id);
+        if (eligible.length === 0) return { ok: false, reason: 'no_eligible_tickets' };
+
+        const [pickedId] = drawCsprngWinners(eligible.map((r) => r.user_id), 1);
+        const pickedTicket = eligible.find((r) => r.user_id === pickedId);
+        updateWinnerStmt.run(pickedId, Number(pickedTicket.ticket_number), nowMs, lottery.id, pos);
+
+        return {
+          ok: true,
+          lottery: mapLotteryRow(lottery, countTicketsStmt.get(lottery.id).cnt, countWinnersStmt.get(lottery.id).cnt),
+          previousWinner: mapWinnerRow(prevWinner),
+          winner: mapWinnerRow(getWinnerByPosStmt.get(lottery.id, pos)),
+        };
+      });
+    },
+
+    listWinners({ guildId, page = 1, pageSize = 10 }) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const lottery = getLatestStmt.get(gId);
+      if (!lottery) {
+        return { lottery: null, winners: [], page: 1, totalPages: 1, totalEntries: 0 };
+      }
+
+      const allWinners = listWinnersStmt.all(lottery.id).map(mapWinnerRow);
+      const safePageSize = clampInt(pageSize, 1, 25, 10);
+      const totalEntries = allWinners.length;
+      const totalPages = Math.max(1, Math.ceil(totalEntries / safePageSize));
+      const safePage = clampInt(page, 1, totalPages, 1);
+      const offset = (safePage - 1) * safePageSize;
+
+      return {
+        lottery: mapLotteryRow(lottery, countTicketsStmt.get(lottery.id).cnt, totalEntries),
+        winners: allWinners.slice(offset, offset + safePageSize),
+        page: safePage,
+        pageSize: safePageSize,
+        totalEntries,
+        totalPages,
+      };
+    },
+  });
+}

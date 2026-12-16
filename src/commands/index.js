@@ -4,12 +4,15 @@ import { createVcCommand } from './vc.js';
 import { createLeaderboardCommand } from './lb.js';
 import { createChannelLockCommands } from './channelLock.js';
 import { createGiveawayCommands } from './giveaway.js';
+import { createLotteryCommands } from './lottery.js';
 
 export function createCommands(deps = {}, legacyVcStore = null) {
   const isDirectStore = deps && typeof deps.getUserStats === 'function';
   const statsStore = isDirectStore ? deps : deps?.statsStore ?? null;
   const vcStore = isDirectStore ? legacyVcStore : deps?.vcStore ?? null;
   const giveawayStore = isDirectStore ? null : deps?.giveawayStore ?? null;
+  const lotteryStore = isDirectStore ? null : deps?.lotteryStore ?? null;
+  const pendingConfirms = isDirectStore ? null : deps?.pendingConfirms ?? undefined;
   const logger = isDirectStore ? null : deps?.logger ?? null;
 
   const list = [pingCommand];
@@ -18,6 +21,9 @@ export function createCommands(deps = {}, legacyVcStore = null) {
   if (statsStore || vcStore) list.push(createLeaderboardCommand({ statsStore, vcStore }));
   list.push(...createChannelLockCommands({ logger }));
   if (giveawayStore) list.push(...createGiveawayCommands({ giveawayStore, logger }));
+  if (lotteryStore) {
+    list.push(...createLotteryCommands({ lotteryStore, pendingConfirms, logger }));
+  }
   return list;
 }
 

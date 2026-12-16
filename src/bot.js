@@ -3,6 +3,7 @@ import { allCommands, createCommands } from './commands/index.js';
 import { createCommandRegistry } from './core/commandRegistry.js';
 import { createDispatcher } from './core/dispatcher.js';
 import { createPaginationHandler } from './interactions/paginationHandler.js';
+import { createLotteryConfirmHandler } from './interactions/lotteryConfirmHandler.js';
 import { createGiveawayReactionHandler } from './events/giveawayReactionHandler.js';
 import { createGiveawayScheduler } from './services/giveawayScheduler.js';
 
@@ -26,6 +27,7 @@ export function createBot({
   statsStore = null,
   vcStore = null,
   giveawayStore = null,
+  lotteryStore = null,
   commands,
   onActivated = null,
 }) {
@@ -42,10 +44,11 @@ export function createBot({
     allowedMentions: { parse: [], repliedUser: false },
   });
 
+  const pendingConfirms = new Map();
   const commandList =
     commands ??
-    (statsStore || vcStore || giveawayStore
-      ? createCommands({ statsStore, vcStore, giveawayStore, logger })
+    (statsStore || vcStore || giveawayStore || lotteryStore
+      ? createCommands({ statsStore, vcStore, giveawayStore, lotteryStore, pendingConfirms, logger })
       : allCommands);
   const registry = createCommandRegistry(commandList);
   const dispatch = createDispatcher({
@@ -55,7 +58,12 @@ export function createBot({
     logger,
   });
   const handlePagination =
-    statsStore || vcStore ? createPaginationHandler({ statsStore, vcStore, logger }) : null;
+    statsStore || vcStore || lotteryStore
+      ? createPaginationHandler({ statsStore, vcStore, lotteryStore, logger })
+      : null;
+  const handleLotteryConfirm = lotteryStore
+    ? createLotteryConfirmHandler({ lotteryStore, pendingConfirms, godIds: config.godIds, logger })
+    : null;
   const giveawayReactions = giveawayStore ? createGiveawayReactionHandler({ giveawayStore, logger }) : null;
   const giveawayScheduler = giveawayStore
     ? createGiveawayScheduler({ giveawayStore, client, logger })
@@ -113,15 +121,17 @@ export function createBot({
   });
 
   client.on(Events.InteractionCreate, (interaction) => {
-    if (shuttingDown || !handlePagination) return;
-    void handlePagination(interaction).catch((err) => {
+    if (shuttingDown) return;
+    const onError = (err) => {
       logger.error({
         event: 'interaction_error',
         guildId: interaction?.guildId ?? 'dm',
         userId: interaction?.user?.id ?? 'unknown',
         err,
       });
-    });
+    };
+    if (handlePagination) void handlePagination(interaction).catch(onError);
+    if (handleLotteryConfirm) void handleLotteryConfirm(interaction).catch(onError);
   });
 
   client.on(Events.MessageReactionAdd, (reaction, user) => {

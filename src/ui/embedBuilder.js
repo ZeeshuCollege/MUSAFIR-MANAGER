@@ -19,11 +19,13 @@ export function createUiEmbed({
   title,
   subtitle = '',
   lines = [],
+  fields = [],
   footerLeft = '',
   footerRight = BOT_BRAND,
   color = COLORS.ROSE_PURPLE,
   author = null,
   imageURL = null,
+  thumbnailURL = null,
   timestampMs = null,
 }) {
   const embed = new EmbedBuilder().setColor(color);
@@ -46,6 +48,21 @@ export function createUiEmbed({
   if (lines.length > 0) blocks.push(lines.join('\n'));
   if (blocks.length > 0) {
     embed.setDescription(clip(blocks.join('\n\n'), MAX_DESCRIPTION));
+  }
+
+  if (Array.isArray(fields) && fields.length > 0) {
+    embed.addFields(
+      fields.slice(0, 25).map((f) => ({
+        name: clip(f.name || '\u200b', MAX_TITLE),
+        value: clip(f.value || '\u200b', 1024),
+        inline: Boolean(f.inline),
+      }))
+    );
+  }
+
+  const safeThumbnail = sanitizeDiscordCdnUrl(thumbnailURL);
+  if (safeThumbnail) {
+    embed.setThumbnail(safeThumbnail);
   }
 
   const safeImage = sanitizeDiscordCdnUrl(imageURL);
