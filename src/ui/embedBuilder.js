@@ -21,8 +21,17 @@ export function createUiEmbed({
   footerLeft = '',
   footerRight = BOT_BRAND,
   color = COLORS.ROSE_PURPLE,
+  author = null,
 }) {
   const embed = new EmbedBuilder().setColor(color);
+
+  if (author?.name) {
+    const safeAuthor = { name: clip(author.name, MAX_TITLE) };
+    if (typeof author.iconURL === 'string' && /^https:\/\/cdn\.discordapp\.com\//i.test(author.iconURL)) {
+      safeAuthor.iconURL = author.iconURL;
+    }
+    embed.setAuthor(safeAuthor);
+  }
 
   if (title) {
     embed.setTitle(clip(title, MAX_TITLE));

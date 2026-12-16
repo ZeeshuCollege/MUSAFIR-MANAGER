@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS guild_vc_totals (
   vc_ms INTEGER NOT NULL DEFAULT 0 CHECK (vc_ms >= 0),
   mute_ms INTEGER NOT NULL DEFAULT 0 CHECK (mute_ms >= 0),
   deaf_ms INTEGER NOT NULL DEFAULT 0 CHECK (deaf_ms >= 0),
+  afk_ms INTEGER NOT NULL DEFAULT 0 CHECK (afk_ms >= 0),
   stream_ms INTEGER NOT NULL DEFAULT 0 CHECK (stream_ms >= 0),
   video_ms INTEGER NOT NULL DEFAULT 0 CHECK (video_ms >= 0),
   sessions INTEGER NOT NULL DEFAULT 0 CHECK (sessions >= 0),
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS guild_vc_daily (
   vc_ms INTEGER NOT NULL DEFAULT 0 CHECK (vc_ms >= 0),
   mute_ms INTEGER NOT NULL DEFAULT 0 CHECK (mute_ms >= 0),
   deaf_ms INTEGER NOT NULL DEFAULT 0 CHECK (deaf_ms >= 0),
+  afk_ms INTEGER NOT NULL DEFAULT 0 CHECK (afk_ms >= 0),
   stream_ms INTEGER NOT NULL DEFAULT 0 CHECK (stream_ms >= 0),
   video_ms INTEGER NOT NULL DEFAULT 0 CHECK (video_ms >= 0),
   sessions INTEGER NOT NULL DEFAULT 0 CHECK (sessions >= 0),
@@ -66,12 +68,22 @@ CREATE TABLE IF NOT EXISTS guild_vc_active_sessions (
   segment_start_ms INTEGER NOT NULL CHECK (segment_start_ms >= 0),
   is_muted INTEGER NOT NULL DEFAULT 0 CHECK (is_muted IN (0, 1)),
   is_deafened INTEGER NOT NULL DEFAULT 0 CHECK (is_deafened IN (0, 1)),
+  is_afk INTEGER NOT NULL DEFAULT 0 CHECK (is_afk IN (0, 1)),
   is_streaming INTEGER NOT NULL DEFAULT 0 CHECK (is_streaming IN (0, 1)),
   is_video INTEGER NOT NULL DEFAULT 0 CHECK (is_video IN (0, 1)),
   updated_at TEXT NOT NULL,
   PRIMARY KEY (guild_id, user_id)
 ) STRICT;
 `;
+
+function ensureColumns(db, tableName, columnDefs) {
+  const existing = new Set(db.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name));
+  for (const [colName, colSql] of columnDefs) {
+    if (!existing.has(colName)) {
+      db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${colSql};`);
+    }
+  }
+}
 
 /**
  * Opens and configures a hardened SQLite connection with WAL, busy timeout, foreign keys,
@@ -98,6 +110,11 @@ export function openDatabase(dbPath = ':memory:') {
   db.exec('BEGIN IMMEDIATE;');
   try {
     db.exec(SCHEMA_SQL);
+    ensureColumns(db, 'guild_vc_totals', [['afk_ms', 'afk_ms INTEGER NOT NULL DEFAULT 0 CHECK (afk_ms >= 0)']]);
+    ensureColumns(db, 'guild_vc_daily', [['afk_ms', 'afk_ms INTEGER NOT NULL DEFAULT 0 CHECK (afk_ms >= 0)']]);
+    ensureColumns(db, 'guild_vc_active_sessions', [
+      ['is_afk', 'is_afk INTEGER NOT NULL DEFAULT 0 CHECK (is_afk IN (0, 1))'],
+    ]);
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');

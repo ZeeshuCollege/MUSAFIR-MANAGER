@@ -1,4 +1,4 @@
-import { getIstDayKey, getMsUntilNextIstMidnight } from '../utils/istTime.js';
+import { getIstDayKey, getIstWeekStartKey, getMsUntilNextIstMidnight } from '../utils/istTime.js';
 import { SNOWFLAKE_RE, assertSnowflake, clampInt } from '../utils/validation.js';
 
 const VALID_VC_MODES = new Set(['vc', 'dvc']);
@@ -34,9 +34,11 @@ export function splitIntervalByIstDay(startMs, endMs) {
 }
 
 function extractVoiceFlags(state) {
+  const afkChannelId = state?.guild?.afkChannelId;
   return {
     isMuted: state?.selfMute || state?.serverMute ? 1 : 0,
     isDeafened: state?.selfDeaf || state?.serverDeaf ? 1 : 0,
+    isAfk: afkChannelId && state?.channelId === afkChannelId ? 1 : 0,
     isStreaming: state?.streaming ? 1 : 0,
     isVideo: state?.selfVideo ? 1 : 0,
   };
@@ -44,15 +46,31 @@ function extractVoiceFlags(state) {
 
 function mapAggregateRow(row, rank) {
   if (!row) {
-    return { vcMs: 0, muteMs: 0, deafMs: 0, streamMs: 0, videoMs: 0, sessions: 0, rank: null };
+    return {
+      vcMs: 0,
+      unmutedMs: 0,
+      muteMs: 0,
+      deafMs: 0,
+      afkMs: 0,
+      streamMs: 0,
+      videoMs: 0,
+      sessions: 0,
+      rank: null,
+    };
   }
+  const vcMs = Number(row.vc_ms ?? 0);
+  const muteMs = Number(row.mute_ms ?? 0);
+  const deafMs = Number(row.deaf_ms ?? 0);
+  const afkMs = Number(row.afk_ms ?? 0);
   return {
-    vcMs: Number(row.vc_ms),
-    muteMs: Number(row.mute_ms),
-    deafMs: Number(row.deaf_ms),
-    streamMs: Number(row.stream_ms),
-    videoMs: Number(row.video_ms),
-    sessions: Number(row.sessions),
+    vcMs,
+    unmutedMs: Math.max(0, vcMs - muteMs - afkMs),
+    muteMs,
+    deafMs,
+    afkMs,
+    streamMs: Number(row.stream_ms ?? 0),
+    videoMs: Number(row.video_ms ?? 0),
+    sessions: Number(row.sessions ?? 0),
     rank,
   };
 }
@@ -67,34 +85,35 @@ function mapAggregateRow(row, rank) {
  */
 export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
   const getActiveStmt = db.prepare(`
-    SELECT guild_id, user_id, channel_id, segment_start_ms, is_muted, is_deafened, is_streaming, is_video
+    SELECT guild_id, user_id, channel_id, segment_start_ms, is_muted, is_deafened, is_afk, is_streaming, is_video
     FROM guild_vc_active_sessions
     WHERE guild_id = ? AND user_id = ?
   `);
 
   const listGuildActiveStmt = db.prepare(`
-    SELECT guild_id, user_id, channel_id, segment_start_ms, is_muted, is_deafened, is_streaming, is_video
+    SELECT guild_id, user_id, channel_id, segment_start_ms, is_muted, is_deafened, is_afk, is_streaming, is_video
     FROM guild_vc_active_sessions
     WHERE guild_id = ?
   `);
 
   const listAllActiveStmt = db.prepare(`
-    SELECT guild_id, user_id, channel_id, segment_start_ms, is_muted, is_deafened, is_streaming, is_video
+    SELECT guild_id, user_id, channel_id, segment_start_ms, is_muted, is_deafened, is_afk, is_streaming, is_video
     FROM guild_vc_active_sessions
   `);
 
   const upsertActiveStmt = db.prepare(`
     INSERT INTO guild_vc_active_sessions (
       guild_id, user_id, channel_id, segment_start_ms,
-      is_muted, is_deafened, is_streaming, is_video, updated_at
+      is_muted, is_deafened, is_afk, is_streaming, is_video, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (guild_id, user_id)
     DO UPDATE SET
       channel_id = excluded.channel_id,
       segment_start_ms = excluded.segment_start_ms,
       is_muted = excluded.is_muted,
       is_deafened = excluded.is_deafened,
+      is_afk = excluded.is_afk,
       is_streaming = excluded.is_streaming,
       is_video = excluded.is_video,
       updated_at = excluded.updated_at
@@ -114,14 +133,15 @@ export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
 
   const upsertVcTotalStmt = db.prepare(`
     INSERT INTO guild_vc_totals (
-      guild_id, user_id, vc_ms, mute_ms, deaf_ms, stream_ms, video_ms, sessions, updated_at
+      guild_id, user_id, vc_ms, mute_ms, deaf_ms, afk_ms, stream_ms, video_ms, sessions, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (guild_id, user_id)
     DO UPDATE SET
       vc_ms = vc_ms + excluded.vc_ms,
       mute_ms = mute_ms + excluded.mute_ms,
       deaf_ms = deaf_ms + excluded.deaf_ms,
+      afk_ms = afk_ms + excluded.afk_ms,
       stream_ms = stream_ms + excluded.stream_ms,
       video_ms = video_ms + excluded.video_ms,
       sessions = sessions + excluded.sessions,
@@ -130,14 +150,15 @@ export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
 
   const upsertVcDailyStmt = db.prepare(`
     INSERT INTO guild_vc_daily (
-      guild_id, day_ist, user_id, vc_ms, mute_ms, deaf_ms, stream_ms, video_ms, sessions, updated_at
+      guild_id, day_ist, user_id, vc_ms, mute_ms, deaf_ms, afk_ms, stream_ms, video_ms, sessions, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (guild_id, day_ist, user_id)
     DO UPDATE SET
       vc_ms = vc_ms + excluded.vc_ms,
       mute_ms = mute_ms + excluded.mute_ms,
       deaf_ms = deaf_ms + excluded.deaf_ms,
+      afk_ms = afk_ms + excluded.afk_ms,
       stream_ms = stream_ms + excluded.stream_ms,
       video_ms = video_ms + excluded.video_ms,
       sessions = sessions + excluded.sessions,
@@ -145,7 +166,7 @@ export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
   `);
 
   const getUserTotalStmt = db.prepare(`
-    SELECT vc_ms, mute_ms, deaf_ms, stream_ms, video_ms, sessions
+    SELECT vc_ms, mute_ms, deaf_ms, afk_ms, stream_ms, video_ms, sessions
     FROM guild_vc_totals
     WHERE guild_id = ? AND user_id = ?
   `);
@@ -158,9 +179,22 @@ export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
   `);
 
   const getUserDailyStmt = db.prepare(`
-    SELECT vc_ms, mute_ms, deaf_ms, stream_ms, video_ms, sessions
+    SELECT vc_ms, mute_ms, deaf_ms, afk_ms, stream_ms, video_ms, sessions
     FROM guild_vc_daily
     WHERE guild_id = ? AND day_ist = ? AND user_id = ?
+  `);
+
+  const getUserWeeklyStmt = db.prepare(`
+    SELECT
+      COALESCE(SUM(vc_ms), 0) AS vc_ms,
+      COALESCE(SUM(mute_ms), 0) AS mute_ms,
+      COALESCE(SUM(deaf_ms), 0) AS deaf_ms,
+      COALESCE(SUM(afk_ms), 0) AS afk_ms,
+      COALESCE(SUM(stream_ms), 0) AS stream_ms,
+      COALESCE(SUM(video_ms), 0) AS video_ms,
+      COALESCE(SUM(sessions), 0) AS sessions
+    FROM guild_vc_daily
+    WHERE guild_id = ? AND user_id = ? AND day_ist >= ? AND day_ist <= ?
   `);
 
   const getUserDailyRankStmt = db.prepare(`
@@ -210,10 +244,11 @@ export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
     const dt = Number(endMs) - Number(row.segment_start_ms);
     if (!Number.isFinite(dt) || dt <= 0) return;
 
-    const muteTotal = row.is_muted ? dt : 0;
-    const deafTotal = row.is_deafened ? dt : 0;
-    const streamTotal = row.is_streaming ? dt : 0;
-    const videoTotal = row.is_video ? dt : 0;
+    const muteTotal = !row.is_afk && row.is_muted ? dt : 0;
+    const deafTotal = !row.is_afk && row.is_deafened ? dt : 0;
+    const afkTotal = row.is_afk ? dt : 0;
+    const streamTotal = !row.is_afk && row.is_streaming ? dt : 0;
+    const videoTotal = !row.is_afk && row.is_video ? dt : 0;
 
     upsertVcTotalStmt.run(
       row.guild_id,
@@ -221,6 +256,7 @@ export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
       dt,
       muteTotal,
       deafTotal,
+      afkTotal,
       streamTotal,
       videoTotal,
       0,
@@ -235,10 +271,11 @@ export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
         chunk.dayKey,
         row.user_id,
         cMs,
-        row.is_muted ? cMs : 0,
-        row.is_deafened ? cMs : 0,
-        row.is_streaming ? cMs : 0,
-        row.is_video ? cMs : 0,
+        !row.is_afk && row.is_muted ? cMs : 0,
+        !row.is_afk && row.is_deafened ? cMs : 0,
+        row.is_afk ? cMs : 0,
+        !row.is_afk && row.is_streaming ? cMs : 0,
+        !row.is_afk && row.is_video ? cMs : 0,
         0,
         isoNow
       );
@@ -297,14 +334,15 @@ export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
             nowMs,
             flags.isMuted,
             flags.isDeafened,
+            flags.isAfk,
             flags.isStreaming,
             flags.isVideo,
             isoNow
           );
 
           if (!existing) {
-            upsertVcTotalStmt.run(guildId, userId, 0, 0, 0, 0, 0, 1, isoNow);
-            upsertVcDailyStmt.run(guildId, getIstDayKey(nowMs), userId, 0, 0, 0, 0, 0, 1, isoNow);
+            upsertVcTotalStmt.run(guildId, userId, 0, 0, 0, 0, 0, 0, 1, isoNow);
+            upsertVcDailyStmt.run(guildId, getIstDayKey(nowMs), userId, 0, 0, 0, 0, 0, 0, 1, isoNow);
           }
         } else if (existing) {
           deleteActiveStmt.run(guildId, userId);
@@ -348,14 +386,15 @@ export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
               nowMs,
               flags.isMuted,
               flags.isDeafened,
+              flags.isAfk,
               flags.isStreaming,
               flags.isVideo,
               isoNow
             );
             const existingTotal = getUserTotalStmt.get(gId, String(uId));
             if (!existingTotal) {
-              upsertVcTotalStmt.run(gId, String(uId), 0, 0, 0, 0, 0, 1, isoNow);
-              upsertVcDailyStmt.run(gId, dayKey, String(uId), 0, 0, 0, 0, 0, 1, isoNow);
+              upsertVcTotalStmt.run(gId, String(uId), 0, 0, 0, 0, 0, 0, 1, isoNow);
+              upsertVcDailyStmt.run(gId, dayKey, String(uId), 0, 0, 0, 0, 0, 0, 1, isoNow);
             }
           }
         }
@@ -368,6 +407,7 @@ export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
       flushRows(listGuildActiveStmt.all(gId), timestampMs, false);
 
       const dayKey = getIstDayKey(timestampMs);
+      const weekStartKey = getIstWeekStartKey(timestampMs);
       const totalRow = getUserTotalStmt.get(gId, uId);
       const totalRank =
         totalRow && Number(totalRow.vc_ms) > 0
@@ -380,23 +420,24 @@ export function createVcStore(db, { nowFn = () => Date.now() } = {}) {
           ? Number(getUserDailyRankStmt.get(gId, dayKey, Number(dailyRow.vc_ms), Number(dailyRow.vc_ms), uId).rank)
           : null;
 
+      const weeklyRow = getUserWeeklyStmt.get(gId, uId, weekStartKey, dayKey);
+
       const active = getActiveStmt.get(gId, uId);
       const total = mapAggregateRow(totalRow, totalRank);
       const daily = mapAggregateRow(dailyRow, dailyRank);
-      const activeMicMs = Math.max(0, total.vcMs - total.muteMs);
-      const activeMicPct = total.vcMs > 0 ? Math.round((activeMicMs / total.vcMs) * 100) : 0;
+      const weekly = mapAggregateRow(weeklyRow, null);
 
       return {
         guildId: gId,
         userId: uId,
         dayKey,
+        weekStartKey,
         timestampMs,
         isActive: Boolean(active),
         activeChannelId: active ? active.channel_id : null,
         total,
         daily,
-        activeMicMs,
-        activeMicPct,
+        weekly,
         hasRecord: total.vcMs > 0 || total.sessions > 0 || Boolean(active),
       };
     },

@@ -11,7 +11,7 @@
 |---|---|---|---|
 | `DISCORD_TOKEN` | Critical — full impersonation of the bot across all guilds | `.env` -> startup config loader -> Discord `Client` | Bot Owner |
 | `GOD_IDS` Privilege List | High — bypasses prefix requirement & gates privileged controls | `.env` -> validated `Set<string>` -> prefix dispatcher & authz guard | Bot Owner |
-| Guild Message & VC Telemetry (`musafir.sqlite`) | Medium — per-guild message & voice durations (`vc_ms`, `mute_ms`, `deaf_ms`, `stream_ms`, `video_ms`, `day_ist`); cross-guild leakage breaks tenant privacy | `messageCreate` / `voiceStateUpdate` -> `statsStore` / `vcStore` -> `m` / `vc` / `lb` commands & pagination buttons | Runtime / Bot Ops |
+| Guild Message & VC Telemetry (`musafir.sqlite`) | Medium — per-guild message & voice durations (`vc_ms`, `mute_ms`, `deaf_ms`, `afk_ms`, `stream_ms`, `video_ms`, `day_ist`); cross-guild leakage breaks tenant privacy | `messageCreate` / `voiceStateUpdate` -> `statsStore` / `vcStore` -> `m` / `vc` / `lb` commands & pagination buttons | Runtime / Bot Ops |
 | Channel Permission Overwrites (`lock`/`unlock`) | High — unauthorized channel locks/unlocks disrupt community communication or open restricted channels | `messageCreate` -> `dispatcher` -> `channelLock` -> Discord `permissionOverwrites.edit` | Guild Admins / Bot Ops |
 | Bot Availability & Gateway Quota | Medium/High — command spam, button floods, or SQLite lock contention degrade responsiveness | `messageCreate` / `interactionCreate` / `voiceStateUpdate` -> rate limiter -> DB / REST reply | Runtime / Bot Ops |
 | Error / Runtime Telemetry | Medium — stack traces or unredacted errors could leak paths or secrets | Command runner -> structured JSON logger -> gitignored `logs/bot.log` | Runtime / Bot Ops |
@@ -34,11 +34,11 @@
 3. **Interactive Component Boundary (`interactionCreate` -> `src/interactions/paginationHandler.js`)**
    - Parses `customId` strictly with anchored regex (`lb-(m|dm|vc|dvc)`), verifies `interaction.guildId` and requester ownership (`interaction.user.id === ownerId`), enforces rate limits, clamps page bounds, and re-queries current guild only.
 4. **Voice State & Channel Moderation Boundaries (`voiceStateUpdate` -> `src/db/vcStore.js`, `lock`/`unlock` -> `src/commands/channelLock.js`)**
-   - Ignores bots in `voiceStateUpdate`, validates guild/channel overwrites and both actor (`ManageChannels`) & bot (`ManageChannels`, `ManageRoles`) permissions server-side, sets `@everyone` `SendMessages: false` (lock) or `null` inherit (unlock), flushes live active VC segments cleanly across midnight IST (`18:30Z`), and discards stale orphan crash sessions at startup so offline downtime never inflates VC stats.
+   - Ignores bots in `voiceStateUpdate`, validates guild/channel overwrites and both actor (`ManageChannels`) & bot (`ManageChannels`, `ManageRoles`) permissions server-side, sets `@everyone` `SendMessages: false` (lock) or `null` inherit (unlock), tracks normal vs `guild.afkChannelId` voice segments cleanly across IST daily & Monday weekly boundaries (`18:30Z`), upgrades schema columns idempotently via `PRAGMA table_info`, and discards stale orphan crash sessions at startup.
 5. **SQLite Persistence Boundary (`src/db/database.js`, `src/db/statsStore.js`, `src/db/vcStore.js`)**
    - Opens local SQLite DB via built-in `node:sqlite` with `WAL`, `busy_timeout=5000`, `foreign_keys=ON`, `STRICT` tables, parameterized prepared statements only, and strict `guild_id` scoping on every query.
 6. **Discord Output & Observability Boundaries (`src/ui/embedBuilder.js`, `src/utils/logger.js`)**
-   - Enforces `allowedMentions: { parse: [], repliedUser: false }`, Rose Purple UI bounds, CRLF stripping (CWE-117), exact/regex secret scrubbing, and quiet terminal output until `ClientReady`.
+   - Enforces `allowedMentions: { parse: [], repliedUser: false }`, escapes member display names (`escapeMarkdown`), validates Discord CDN avatar URLs, enforces Rose Purple UI bounds, strips CRLF (CWE-117), scrubs secrets, and keeps terminal output quiet until `ClientReady`.
 
 ## 4. Threat Register (STRIDE → Detector Skill & Testable Acceptance Criteria)
 

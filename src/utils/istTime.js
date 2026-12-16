@@ -17,6 +17,17 @@ export function getIstDayKey(timestampMs = Date.now()) {
 }
 
 /**
+ * Returns the Monday YYYY-MM-DD key of the current IST calendar week (Mon-Sun).
+ * @param {number} [timestampMs]
+ * @returns {string}
+ */
+export function getIstWeekStartKey(timestampMs = Date.now()) {
+  const shifted = toIstShiftedDate(timestampMs);
+  const daysSinceMonday = (shifted.getUTCDay() + 6) % 7;
+  return new Date(shifted.getTime() - daysSinceMonday * DAY_MS).toISOString().slice(0, 10);
+}
+
+/**
  * Formats an IST YYYY-MM-DD key as 'DD Mon YYYY'.
  * @param {string} dayKey
  * @returns {string}

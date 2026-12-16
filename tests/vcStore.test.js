@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../src/db/database.js';
@@ -15,6 +19,7 @@ function makeVoiceState({
   userId = USER_1,
   bot = false,
   channelId = CH_1,
+  afkChannelId = '777777777777777777',
   selfMute = false,
   serverMute = false,
   selfDeaf = false,
@@ -23,7 +28,7 @@ function makeVoiceState({
   selfVideo = false,
 } = {}) {
   return {
-    guild: { id: guildId },
+    guild: { id: guildId, afkChannelId },
     id: userId,
     channelId,
     selfMute,
@@ -85,22 +90,36 @@ test('vcStore tracks VC, mute, deafen, stream, video, sessions, live queries, an
   assert.equal(liveStats.isActive, true);
   assert.equal(liveStats.activeChannelId, CH_2);
   assert.equal(liveStats.total.vcMs, 20 * 60_000);
+  assert.equal(liveStats.total.unmutedMs, 5 * 60_000);
   assert.equal(liveStats.total.muteMs, 15 * 60_000);
   assert.equal(liveStats.total.deafMs, 5 * 60_000);
+  assert.equal(liveStats.total.afkMs, 0);
   assert.equal(liveStats.total.streamMs, 10 * 60_000);
   assert.equal(liveStats.total.videoMs, 5 * 60_000);
   assert.equal(liveStats.total.sessions, 1);
 
-  // Daily breakdown at 00:10 IST on 2026-12-17: 10m of the 20m occurred on 2026-12-17!
-  assert.equal(liveStats.dayKey, '2026-12-17');
-  assert.equal(liveStats.daily.vcMs, 10 * 60_000);
-  assert.equal(liveStats.daily.muteMs, 10 * 60_000);
-  assert.equal(liveStats.daily.deafMs, 5 * 60_000);
-
-  // Leave after 2 more minutes -> USER_2 joins after in Guild B -> tenant isolation check
-  now += 2 * 60_000;
+  // Move to AFK channel for 3m -> tracked in afkMs without polluting active/muted breakdown
   vcStore.handleVoiceStateUpdate(
     makeVoiceState({ userId: USER_1, channelId: CH_2, selfMute: true, serverDeaf: true, selfVideo: true }),
+    makeVoiceState({ userId: USER_1, channelId: '777777777777777777', selfMute: true, serverDeaf: true })
+  );
+  now += 3 * 60_000;
+  const afterAfk = vcStore.getUserVcStats({ guildId: GUILD_A, userId: USER_1 });
+  assert.equal(afterAfk.total.afkMs, 3 * 60_000);
+  assert.equal(afterAfk.daily.afkMs, 3 * 60_000);
+  assert.equal(afterAfk.weekly.vcMs, 23 * 60_000);
+  assert.equal(afterAfk.weekly.afkMs, 3 * 60_000);
+
+  // Daily breakdown at 00:13 IST on 2026-12-17: 13m of the 23m occurred on 2026-12-17!
+  assert.equal(afterAfk.dayKey, '2026-12-17');
+  assert.equal(afterAfk.daily.vcMs, 13 * 60_000);
+  assert.equal(afterAfk.daily.muteMs, 10 * 60_000);
+  assert.equal(afterAfk.daily.deafMs, 5 * 60_000);
+
+  // Leave after 2 more minutes in AFK -> USER_2 joins after in Guild B -> tenant isolation check
+  now += 2 * 60_000;
+  vcStore.handleVoiceStateUpdate(
+    makeVoiceState({ userId: USER_1, channelId: '777777777777777777', selfMute: true, serverDeaf: true }),
     makeVoiceState({ userId: USER_1, channelId: null })
   );
   vcStore.handleVoiceStateUpdate(
@@ -112,7 +131,7 @@ test('vcStore tracks VC, mute, deafen, stream, video, sessions, live queries, an
   const guildALb = vcStore.getLeaderboardPage({ guildId: GUILD_A, mode: 'vc', page: 1, pageSize: 10 });
   assert.equal(guildALb.entries.length, 1);
   assert.equal(guildALb.entries[0].userId, USER_1);
-  assert.equal(guildALb.entries[0].count, 22 * 60_000);
+  assert.equal(guildALb.entries[0].count, 25 * 60_000);
 
   const guildBDaily = vcStore.getLeaderboardPage({ guildId: GUILD_B, mode: 'dvc', page: 1, pageSize: 10 });
   assert.equal(guildBDaily.entries.length, 1);
@@ -154,4 +173,40 @@ test('vcStore rejects invalid Snowflakes/modes and prevents phantom crash accrua
   assert.equal(vcStore.getUserVcStats({ guildId: GUILD_A, userId: USER_1 }).total.vcMs, 60_000);
 
   db.close();
+});
+
+test('openDatabase safely upgrades legacy guild_vc tables missing afk_ms/is_afk columns', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'musafir-vc-mig-'));
+  const dbPath = path.join(tmpDir, 'legacy.sqlite');
+  const raw = new DatabaseSync(dbPath);
+  raw.exec(`
+    CREATE TABLE guild_vc_totals (
+      guild_id TEXT NOT NULL, user_id TEXT NOT NULL, vc_ms INTEGER NOT NULL DEFAULT 0,
+      mute_ms INTEGER NOT NULL DEFAULT 0, deaf_ms INTEGER NOT NULL DEFAULT 0,
+      stream_ms INTEGER NOT NULL DEFAULT 0, video_ms INTEGER NOT NULL DEFAULT 0,
+      sessions INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+      PRIMARY KEY (guild_id, user_id)
+    ) STRICT;
+    CREATE TABLE guild_vc_daily (
+      guild_id TEXT NOT NULL, day_ist TEXT NOT NULL, user_id TEXT NOT NULL,
+      vc_ms INTEGER NOT NULL DEFAULT 0, mute_ms INTEGER NOT NULL DEFAULT 0,
+      deaf_ms INTEGER NOT NULL DEFAULT 0, stream_ms INTEGER NOT NULL DEFAULT 0,
+      video_ms INTEGER NOT NULL DEFAULT 0, sessions INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, day_ist, user_id)
+    ) STRICT;
+    CREATE TABLE guild_vc_active_sessions (
+      guild_id TEXT NOT NULL, user_id TEXT NOT NULL, channel_id TEXT NOT NULL,
+      segment_start_ms INTEGER NOT NULL, is_muted INTEGER NOT NULL DEFAULT 0,
+      is_deafened INTEGER NOT NULL DEFAULT 0, is_streaming INTEGER NOT NULL DEFAULT 0,
+      is_video INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+      PRIMARY KEY (guild_id, user_id)
+    ) STRICT;
+  `);
+  raw.close();
+
+  const migrated = openDatabase(dbPath);
+  const store = createVcStore(migrated);
+  assert.equal(store.getUserVcStats({ guildId: GUILD_A, userId: USER_1 }).total.afkMs, 0);
+  migrated.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });

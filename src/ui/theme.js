@@ -37,3 +37,18 @@ export function formatDuration(durationMs) {
 export function formatUptime(uptimeMs) {
   return formatDuration(uptimeMs);
 }
+
+/**
+ * Formats milliseconds into exact 'Xh Ym Zs' or 'Xh, Ym, Zs' total-hours notation.
+ * @param {number} durationMs
+ * @param {{comma?: boolean}} [options]
+ * @returns {string}
+ */
+export function formatHms(durationMs, { comma = false } = {}) {
+  const totalSeconds = Math.max(0, Math.floor((Number(durationMs) || 0) / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const sep = comma ? ', ' : ' ';
+  return `${hours}h${sep}${minutes}m${sep}${seconds}s`;
+}

@@ -1,7 +1,17 @@
 import { BOT_BRAND, COLORS, formatBadge } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
+import { sanitizeSecretText } from './logger.js';
 
 const USER_MENTION_OR_ID_RE = /^(?:<@!?(\d{17,20})>|(\d{17,20}))$/;
+
+function buildUserProfile(userId, user, member) {
+  const rawName = member?.displayName ?? user?.globalName ?? user?.username ?? `User ${userId.slice(-4)}`;
+  const displayName = sanitizeSecretText(rawName).trim().slice(0, 64) || `User ${userId.slice(-4)}`;
+  const rawAvatar = member?.displayAvatarURL?.() ?? user?.displayAvatarURL?.() ?? null;
+  const avatarURL =
+    typeof rawAvatar === 'string' && /^https:\/\/cdn\.discordapp\.com\//i.test(rawAvatar) ? rawAvatar : null;
+  return { displayName, avatarURL };
+}
 
 /**
  * Safely resolves an optional target guild member from command args or defaults to message.author.
@@ -12,7 +22,13 @@ const USER_MENTION_OR_ID_RE = /^(?:<@!?(\d{17,20})>|(\d{17,20}))$/;
  */
 export async function resolveGuildTargetUser(message, args, hasExistingRecord = () => false) {
   if (!args[0]) {
-    return { ok: true, userId: message.author.id, isBot: Boolean(message.author.bot) };
+    const profile = buildUserProfile(message.author.id, message.author, message.member);
+    return {
+      ok: true,
+      userId: message.author.id,
+      isBot: Boolean(message.author.bot),
+      ...profile,
+    };
   }
 
   const match = USER_MENTION_OR_ID_RE.exec(String(args[0]).trim());
@@ -21,18 +37,33 @@ export async function resolveGuildTargetUser(message, args, hasExistingRecord = 
   }
 
   const candidateId = match[1] ?? match[2];
+  const cachedMember = message.guild?.members?.cache?.get?.(candidateId);
   const mentioned = message.mentions?.users?.get?.(candidateId);
-  if (mentioned) {
-    return { ok: true, userId: mentioned.id, isBot: Boolean(mentioned.bot) };
+  if (cachedMember || mentioned) {
+    const userObj = cachedMember?.user ?? mentioned;
+    const profile = buildUserProfile(candidateId, userObj, cachedMember);
+    return {
+      ok: true,
+      userId: candidateId,
+      isBot: Boolean(userObj?.bot),
+      ...profile,
+    };
   }
 
   const fetchedMember = await message.guild?.members?.fetch?.(candidateId).catch(() => null);
   if (fetchedMember) {
-    return { ok: true, userId: candidateId, isBot: Boolean(fetchedMember.user?.bot) };
+    const profile = buildUserProfile(candidateId, fetchedMember.user, fetchedMember);
+    return {
+      ok: true,
+      userId: candidateId,
+      isBot: Boolean(fetchedMember.user?.bot),
+      ...profile,
+    };
   }
 
   if (hasExistingRecord(candidateId)) {
-    return { ok: true, userId: candidateId, isBot: false };
+    const profile = buildUserProfile(candidateId, null, null);
+    return { ok: true, userId: candidateId, isBot: false, ...profile };
   }
 
   return { ok: false, reason: 'not_found' };

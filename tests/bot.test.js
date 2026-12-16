@@ -157,8 +157,8 @@ test('createBot tracks guild messages and voice sessions, and handles ping, m, v
   });
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(replies.length, 3);
-  assert.equal(replies[2].embeds[0].toJSON().title, 'Voice Activity Stats');
-  assert.match(replies[2].embeds[0].toJSON().description, /5m 0s/);
+  assert.match(replies[2].embeds[0].toJSON().author.name, /Voice Stats/);
+  assert.match(replies[2].embeds[0].toJSON().description, /0h 5m 0s/);
 
   await client.destroy();
   db.close();

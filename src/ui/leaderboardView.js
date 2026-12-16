@@ -1,4 +1,4 @@
-import { BOT_BRAND, formatBadge, formatDuration } from './theme.js';
+import { BOT_BRAND, formatBadge, formatHms } from './theme.js';
 import { buildSafeReplyPayload, createPaginationRow, createUiEmbed } from './embedBuilder.js';
 import {
   formatIstClock,
@@ -26,23 +26,30 @@ const LEADERBOARD_META = Object.freeze({
     title: 'Voice Leaderboard',
     kind: 'voice',
     daily: false,
-    allTimeSubtitle: 'All-time voice activity rankings updated in real time.',
+    allTimeSubtitle: 'Voice state is being updated in real-time!',
     emptyText: 'No voice activity recorded yet for this view.',
   },
   dvc: {
     title: 'Daily Voice Leaderboard',
     kind: 'voice',
     daily: true,
-    dailySubject: 'Daily voice activity',
+    voiceSubtitle: 'Voice state is being updated in real-time!',
     emptyText: 'No voice activity recorded yet for this view.',
   },
 });
 
+const VOICE_MEDALS = Object.freeze({
+  1: '🥇 |',
+  2: '🥈 |',
+  3: '🥉 |',
+});
+
 function formatLeaderboardRow(entry, kind) {
-  const rankBadge = formatBadge(`#${String(entry.rank).padStart(2, '0')}`);
   if (kind === 'voice') {
-    return `${rankBadge} <@${entry.userId}> - **${formatDuration(entry.count)}**`;
+    const rankPrefix = VOICE_MEDALS[entry.rank] ?? `${entry.rank} • |`;
+    return `${rankPrefix} <@${entry.userId}> - **${formatHms(entry.count, { comma: true })}** in the vc`;
   }
+  const rankBadge = formatBadge(`#${String(entry.rank).padStart(2, '0')}`);
   const noun = entry.count === 1 ? 'message' : 'messages';
   return `${rankBadge} <@${entry.userId}> - **${entry.count}** ${noun}`;
 }
@@ -56,7 +63,10 @@ export function buildLeaderboardPayload({ data, ownerId }) {
 
   let subtitle;
   let footerRight;
-  if (meta.daily) {
+  if (meta.kind === 'voice') {
+    subtitle = meta.daily ? meta.voiceSubtitle : meta.allTimeSubtitle;
+    footerRight = meta.daily ? `Today IST · ${BOT_BRAND}` : `${data.totalEntries} tracked · ${BOT_BRAND}`;
+  } else if (meta.daily) {
     const dayLabel = formatIstDayLabel(data.dayKey);
     const istClock = formatIstClock(data.timestampMs);
     const resetIn = formatResetCountdown(getMsUntilNextIstMidnight(data.timestampMs));

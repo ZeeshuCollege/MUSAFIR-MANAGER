@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { COLORS, formatBadge, formatMetricRow, formatUptime } from '../src/ui/theme.js';
+import { COLORS, formatBadge, formatHms, formatMetricRow, formatUptime } from '../src/ui/theme.js';
 import { createUiEmbed, buildSafeReplyPayload, createPaginationRow } from '../src/ui/embedBuilder.js';
 import { ButtonStyle } from 'discord.js';
 
@@ -9,6 +9,8 @@ test('theme provides Rose Purple color and inline-code badge formatting', () => 
   assert.equal(formatBadge('API'), '`API`');
   assert.equal(formatMetricRow('API', 'WebSocket', 42, 'ms'), '`API` **WebSocket** - **42** ms');
   assert.equal(formatUptime(3661_000), '1h 1m 1s');
+  assert.equal(formatHms(4000), '0h 0m 4s');
+  assert.equal(formatHms((291 * 3600 + 16 * 60 + 21) * 1000, { comma: true }), '291h, 16m, 21s');
 });
 
 test('createUiEmbed applies Rose Purple color, clean title/description, and pipe footer', () => {

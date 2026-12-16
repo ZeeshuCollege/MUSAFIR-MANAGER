@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   getIstDayKey,
+  getIstWeekStartKey,
   formatIstDayLabel,
   formatIstClock,
   getMsUntilNextIstMidnight,
@@ -15,6 +16,11 @@ test('getIstDayKey rolls over at exact IST midnight (18:30:00 UTC)', () => {
   // 2026-12-16T18:30:00Z === 2026-12-17 00:00:00 IST
   const atMidnight = Date.UTC(2026, 11, 16, 18, 30, 0);
   assert.equal(getIstDayKey(atMidnight), '2026-12-17');
+
+  // 2026-12-20 23:59:59 IST is Sunday -> week started Monday 2026-12-14
+  assert.equal(getIstWeekStartKey(Date.UTC(2026, 11, 20, 18, 29, 59)), '2026-12-14');
+  // 2026-12-21 00:00:00 IST is Monday -> new week 2026-12-21
+  assert.equal(getIstWeekStartKey(Date.UTC(2026, 11, 20, 18, 30, 0)), '2026-12-21');
 });
 
 test('formatIstDayLabel, formatIstClock, and countdown format accurately', () => {

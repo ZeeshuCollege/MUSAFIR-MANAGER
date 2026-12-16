@@ -2,6 +2,15 @@ import { BOT_BRAND, formatBadge } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import { buildLeaderboardPayload } from '../ui/leaderboardView.js';
 
+const LB_SUBCOMMAND_ALIASES = Object.freeze({
+  m: 'm',
+  dm: 'dm',
+  vc: 'vc',
+  voice: 'vc',
+  dvc: 'dvc',
+  dailyvoice: 'dvc',
+});
+
 /**
  * Creates the `lb` command supporting message (`m`, `dm`) and voice (`vc`, `dvc`) leaderboards.
  */
@@ -19,7 +28,8 @@ export function createLeaderboardCommand(deps) {
     cooldownMs: 3000,
 
     async execute({ message, args, prefix }) {
-      const subcommand = String(args[0] ?? '').trim().toLowerCase();
+      const rawSub = String(args[0] ?? '').trim().toLowerCase();
+      const subcommand = LB_SUBCOMMAND_ALIASES[rawSub] ?? '';
       const targetStore =
         subcommand === 'm' || subcommand === 'dm'
           ? statsStore

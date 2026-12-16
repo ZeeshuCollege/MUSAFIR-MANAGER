@@ -1,21 +1,27 @@
-import { BOT_BRAND, formatBadge, formatDuration } from '../ui/theme.js';
+import { escapeMarkdown } from 'discord.js';
+import { BOT_BRAND, formatHms } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
-import { formatIstDayLabel, formatResetCountdown, getMsUntilNextIstMidnight } from '../utils/istTime.js';
 import {
   buildBotExcludedPayload,
   buildUserNotFoundPayload,
   resolveGuildTargetUser,
 } from '../utils/userResolver.js';
 
-function formatVcRankRow(badge, label, durationMs, rank) {
-  const rankText = rank ? ` · \`#${rank}\`` : '';
-  return `${formatBadge(badge)} **${label}** - **${formatDuration(durationMs)}**${rankText}`;
+function formatBreakdownSection(heading, bucket, { includeTotal = true } = {}) {
+  const rows = [`**${heading}:**`];
+  if (includeTotal) {
+    rows.push(`▸ • Total: **${formatHms(bucket.vcMs)}**`);
+  }
+  rows.push(`▸ • Unmuted: **${formatHms(bucket.unmutedMs)}**`);
+  rows.push(`▸ • Muted: **${formatHms(bucket.muteMs)}**`);
+  rows.push(`▸ • Deafened: **${formatHms(bucket.deafMs)}**`);
+  rows.push(`▸ • AFK: **${formatHms(bucket.afkMs)}**`);
+  return rows.join('\n');
 }
 
 /**
  * Creates the `vc` and `vc <user>` voice statistics command scoped per guild.
- * Displays total VC time, today's IST time, active mic time, mute/deafen duration,
- * stream/camera time, session counts, and live channel presence.
+ * Renders All Time, Daily (IST), and Weekly (IST) breakdowns in Rose Purple UI.
  */
 export function createVcCommand(vcStore) {
   return {
@@ -37,7 +43,7 @@ export function createVcCommand(vcStore) {
 
       if (target.isBot) {
         await message.reply(
-          buildBotExcludedPayload('Voice Activity Stats', 'Bot accounts are excluded from voice activity tracking.', prefix)
+          buildBotExcludedPayload('Voice Stats', 'Bot accounts are excluded from voice activity tracking.', prefix)
         );
         return;
       }
@@ -47,24 +53,23 @@ export function createVcCommand(vcStore) {
         userId: target.userId,
       });
 
-      const dayLabel = formatIstDayLabel(stats.dayKey);
-      const resetIn = formatResetCountdown(getMsUntilNextIstMidnight(stats.timestampMs));
-      const presence = stats.isActive ? `Live in <#${stats.activeChannelId}>` : 'Offline';
+      const safeNameMarkdown = escapeMarkdown(target.displayName);
+      const summaryLine = `**${safeNameMarkdown}** spent a total of **${formatHms(stats.total.vcMs)}** in voice channels!`;
 
       const embed = createUiEmbed({
-        title: 'Voice Activity Stats',
-        subtitle: `Voice summary for <@${stats.userId}> · ${presence}`,
+        author: {
+          name: `${target.displayName}'s Voice Stats`,
+          iconURL: target.avatarURL,
+        },
+        subtitle: summaryLine,
         lines: [
-          formatVcRankRow('ALL', 'All-Time VC', stats.total.vcMs, stats.total.rank),
-          formatVcRankRow('DAY', 'Today (IST)', stats.daily.vcMs, stats.daily.rank),
-          `${formatBadge('MIC')} **Active Mic** - **${formatDuration(stats.activeMicMs)}** (${stats.activeMicPct}%)`,
-          `${formatBadge('MUTE')} **Muted Time** - **${formatDuration(stats.total.muteMs)}** (\`Today\` **${formatDuration(stats.daily.muteMs)}**)`,
-          `${formatBadge('DEAF')} **Deafened Time** - **${formatDuration(stats.total.deafMs)}** (\`Today\` **${formatDuration(stats.daily.deafMs)}**)`,
-          `${formatBadge('LIVE')} **Stream & Cam** - **${formatDuration(stats.total.streamMs)}** stream · **${formatDuration(stats.total.videoMs)}** cam`,
-          `${formatBadge('SESS')} **Sessions** - **${stats.total.sessions}** total (**${stats.daily.sessions}** today IST)`,
-          `${formatBadge('IST')} **Current Day** - **${dayLabel}** (Resets in ${resetIn})`,
+          formatBreakdownSection('All Time Breakdown', stats.total, { includeTotal: false }),
+          '',
+          formatBreakdownSection('Daily Breakdown', stats.daily, { includeTotal: true }),
+          '',
+          formatBreakdownSection('Weekly Breakdown', stats.weekly, { includeTotal: true }),
         ],
-        footerLeft: `Prefix: ${prefix}`,
+        footerLeft: 'Voice states are being updated in real time',
         footerRight: BOT_BRAND,
       });
 
