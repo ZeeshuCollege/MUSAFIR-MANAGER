@@ -11,6 +11,7 @@ import {
   createTicketBlueprintLoader,
   DEFAULT_TICKET_BLUEPRINT_DIR,
   validateBlueprintSnapshot,
+  validateDetailsAndImageBuffer,
 } from '../src/services/ticketBlueprintRegistry.js';
 import { renderTicketFromBlueprint } from '../src/services/ticketRenderer.js';
 import { openDatabase } from '../src/db/database.js';
@@ -59,7 +60,7 @@ function makeDetailsV2({
   event = {},
   avatar = {},
   textElements = null,
-  placeholderCleanup = { enabled: true, method: 'background-aware-local-cleanup', failIfUnidentified: true },
+  placeholderCleanup = { enabled: false, method: 'none' },
 } = {}) {
   return {
     schemaVersion: 2,
@@ -413,17 +414,49 @@ test('ticketRenderer enforces BAKED preservation, fails closed on unidentified p
     });
     assert.equal(fetched, false);
 
-    // 9. Placeholder cleanup: fail closed when placeholderText is configured on a blank box (unidentifiable)
-    const missingPhDir = path.join(root, 'missing-ph');
-    const phCfg = makeDetailsV2();
-    phCfg.textElements[1].placeholderText = '{NONEXISTENT_PLACEHOLDER}';
-    await writeBlueprintFiles(missingPhDir, {
-      width: 960,
-      height: 320,
-      bgBuffer: await createSolidPngBuffer(960, 320, { r: 245, g: 240, b: 225, alpha: 1 }),
-      detailsObj: phCfg,
+    // 9a. Schema v2 two-file loader rejects destructive runtime cleanup flags & placeholderText
+    const runtimeCleanupDir = path.join(root, 'runtime-cleanup-rejected');
+    const rcCfg = makeDetailsV2({ placeholderCleanup: { enabled: true, method: 'background-aware-local-cleanup' } });
+    await writeBlueprintFiles(runtimeCleanupDir, { detailsObj: rcCfg });
+    const rcRes = await createTicketBlueprintLoader({ blueprintDir: runtimeCleanupDir }).loadAndValidate();
+    assert.equal(rcRes.ok, false);
+    assert.ok(rcRes.errors.some((e) => /placeholderCleanup\.enabled/i.test(e)));
+
+    const phTextDir = path.join(root, 'placeholder-text-rejected');
+    const phTextCfg = makeDetailsV2();
+    phTextCfg.textElements[1].placeholderText = '{EVENT_TITLE}';
+    await writeBlueprintFiles(phTextDir, { detailsObj: phTextCfg });
+    assert.equal((await createTicketBlueprintLoader({ blueprintDir: phTextDir }).loadAndValidate()).ok, false);
+
+    // 9b. Cleanliness pre-flight rejects artwork containing printed placeholder glyphs inside dynamic areas
+    const dirtyPng = await sharp(
+      Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="320">` +
+          `<rect width="960" height="320" fill="#fbf3dc"/>` +
+          `<text x="580" y="135" font-family="serif" font-size="42" font-weight="bold" fill="#2d3b22" text-anchor="middle">{EVENT_TITLE}</text>` +
+          `</svg>`
+      )
+    )
+      .png()
+      .toBuffer();
+    const dirtyDir = path.join(root, 'dirty-artwork');
+    await writeBlueprintFiles(dirtyDir, { width: 960, height: 320, bgBuffer: dirtyPng, detailsObj: makeDetailsV2() });
+    const dirtyRes = await createTicketBlueprintLoader({ blueprintDir: dirtyDir }).loadAndValidate();
+    assert.equal(dirtyRes.ok, false);
+    assert.ok(dirtyRes.errors.some((e) => /uncleaned printed text/i.test(e)));
+
+    // 9c. Legacy snapshot cleanup still fails closed when placeholderText is configured on a blank box
+    const phCfg = makeDetailsV2({
+      placeholderCleanup: { enabled: true, method: 'background-aware-local-cleanup', failIfUnidentified: true },
     });
-    const phLoaded = await createTicketBlueprintLoader({ blueprintDir: missingPhDir }).loadAndValidate();
+    phCfg.textElements[1].placeholderText = '{NONEXISTENT_PLACEHOLDER}';
+    const legacyBlankPng = await createSolidPngBuffer(960, 320, { r: 245, g: 240, b: 225, alpha: 1 });
+    const phLoaded = await validateDetailsAndImageBuffer({
+      imageBuffer: legacyBlankPng,
+      detailsJson: JSON.stringify(phCfg),
+      allowLegacyCleanup: true,
+      verifyCleanAreas: false,
+    });
     assert.equal(phLoaded.ok, true);
     await assert.rejects(
       () =>
@@ -435,6 +468,130 @@ test('ticketRenderer enforces BAKED preservation, fails closed on unidentified p
         }),
       /could not be safely identified/i
     );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('multi-theme renderer pixel invariance: dark gradient, textured emerald, short/long names, transparent avatars produce ZERO white patches', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'musafir-bp2-pixels-'));
+  try {
+    // Design 1: Deep obsidian-to-indigo gradient (non-cream dark background) with gold/white text
+    const darkGradientPng = await sharp(
+      Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="320">` +
+          `<defs><linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">` +
+          `<stop offset="0%" stop-color="#0e1120"/><stop offset="100%" stop-color="#28163a"/>` +
+          `</linearGradient></defs>` +
+          `<rect width="960" height="320" fill="url(#bg)"/>` +
+          `<rect x="16" y="16" width="928" height="288" fill="none" stroke="#ffd700" stroke-width="3"/>` +
+          `</svg>`
+      )
+    )
+      .png()
+      .toBuffer();
+
+    const dirDark = path.join(root, 'dark-gradient');
+    await writeBlueprintFiles(dirDark, {
+      width: 960,
+      height: 320,
+      bgBuffer: darkGradientPng,
+      detailsObj: makeDetailsV2({
+        width: 960,
+        height: 320,
+        event: { title: 'MIDNIGHT NEBULA DRAW' },
+        avatar: { shape: 'circle', crop: { fit: 'cover', position: 'centre' } },
+      }),
+    });
+
+    const darkLoaded = await createTicketBlueprintLoader({ blueprintDir: dirDark }).loadAndValidate();
+    assert.equal(darkLoaded.ok, true, `Dark gradient blueprint must validate: ${(darkLoaded.errors ?? []).join('; ')}`);
+
+    // Avatar with transparent corners/alpha channel
+    const transparentAvatarPng = await sharp(
+      Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">` +
+          `<circle cx="64" cy="64" r="46" fill="#d96b98"/>` +
+          `</svg>`
+      )
+    )
+      .png()
+      .toBuffer();
+
+    const cases = [
+      { id: USER_1, username: 'Z', num: 1, ts: Date.UTC(2026, 11, 17, 10, 0, 0) },
+      { id: USER_2, username: 'Ultra_Long_Musafir_Participant_2026_Finalist', num: 9042, ts: Date.UTC(2026, 11, 25, 18, 0, 0) },
+    ];
+
+    const origRaw = await sharp(darkLoaded.imageBuffer).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const W = origRaw.info.width;
+    const H = origRaw.info.height;
+
+    const allowedBoxes = [
+      ...darkLoaded.blueprint.avatar,
+      ...darkLoaded.blueprint.dynamicElements.flatMap((e) => e.placements),
+    ].map((b) => ({
+      x0: Math.floor((b.x / 100) * W) - 8,
+      y0: Math.floor((b.y / 100) * H) - 8,
+      x1: Math.ceil(((b.x + b.width) / 100) * W) + 8,
+      y1: Math.ceil(((b.y + b.height) / 100) * H) + 8,
+    }));
+
+    const outHashes = [];
+    for (const c of cases) {
+      const rendered = await renderTicketFromBlueprint({
+        blueprint: darkLoaded.blueprint,
+        imageBuffer: darkLoaded.imageBuffer,
+        user: {
+          id: c.id,
+          username: c.username,
+          displayName: c.username,
+          avatarURL: `https://cdn.discordapp.com/avatars/${c.id}/av.png`,
+        },
+        ticketNumber: c.num,
+        claimedAtMs: c.ts,
+        fetchImpl: async () =>
+          new Response(transparentAvatarPng, { status: 200, headers: { 'content-type': 'image/png' } }),
+      });
+
+      assert.equal(rendered.width, 960);
+      assert.equal(rendered.height, 320);
+      outHashes.push(sha256(rendered.buffer));
+
+      const outRaw = await sharp(rendered.buffer).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      let outsideDiffs = 0;
+      let cornerWhiteMatteDiffs = 0;
+
+      // Pixel at avatar corner (outside circle inside bounding square: e.g. x=5%+2px, y=10%+2px) MUST match original dark bg (no white matte!)
+      const avCornerX = Math.floor((darkLoaded.blueprint.avatar[0].x / 100) * W) + 2;
+      const avCornerY = Math.floor((darkLoaded.blueprint.avatar[0].y / 100) * H) + 2;
+      const avIdx = (avCornerY * W + avCornerX) * 4;
+      if (
+        Math.abs(origRaw.data[avIdx] - outRaw.data[avIdx]) > 1 ||
+        Math.abs(origRaw.data[avIdx + 1] - outRaw.data[avIdx + 1]) > 1 ||
+        Math.abs(origRaw.data[avIdx + 2] - outRaw.data[avIdx + 2]) > 1
+      ) {
+        cornerWhiteMatteDiffs++;
+      }
+
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          const diff =
+            Math.abs(origRaw.data[i] - outRaw.data[i]) +
+            Math.abs(origRaw.data[i + 1] - outRaw.data[i + 1]) +
+            Math.abs(origRaw.data[i + 2] - outRaw.data[i + 2]);
+          if (diff === 0) continue;
+          const inAllowed = allowedBoxes.some((r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1);
+          if (!inAllowed) outsideDiffs++;
+        }
+      }
+
+      assert.equal(outsideDiffs, 0, `Unexpected pixels changed outside overlay regions for ${c.username}`);
+      assert.equal(cornerWhiteMatteDiffs, 0, 'Circular transparent avatar edge introduced opaque matte pixels');
+    }
+
+    assert.notEqual(outHashes[0], outHashes[1]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

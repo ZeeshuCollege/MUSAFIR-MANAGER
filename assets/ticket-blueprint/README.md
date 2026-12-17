@@ -62,9 +62,8 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
     "preserveSurroundingArtwork": true
   },
   "placeholderCleanup": {
-    "enabled": true,
-    "method": "background-aware-local-cleanup",
-    "failIfUnidentified": true
+    "enabled": false,
+    "method": "none"
   },
   "textElements": [
     {
@@ -81,7 +80,6 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
       "label": "Main event title",
       "classification": "EVENT_DYNAMIC",
       "source": "event.title",
-      "placeholderText": "{EVENT_TITLE}",
       "x": 14.5,
       "y": 24.5,
       "width": 47.5,
@@ -101,7 +99,6 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
       "label": "Sequential zero-padded ticket number",
       "classification": "USER_DYNAMIC",
       "source": "ticket.number",
-      "placeholderText": "{TICKET_NUMBER}",
       "placements": [
         {
           "x": 74.8,
@@ -148,6 +145,13 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
 4. **`MANUAL_DYNAMIC`** — Admin-configured custom string declared directly in `text`.
 
 ---
+
+## Clean Artwork Rule (Zero Runtime Cleanup Patches)
+
+1. **`ticket_blueprint.png` must have genuinely blank dynamic regions** containing only its own clean background texture/gradient (no printed `{PLACEHOLDER}` text).
+2. **`placeholderCleanup.enabled` must stay `false`** (`"method": "none"`) for `schemaVersion: 2`, and dynamic fields must omit `"placeholderText"`.
+3. During `,bp validate` and `,start`, the validator inspects every dynamic bounding box via Sharp (`verifyCleanDynamicAreas`) and rejects blueprints containing printed text or high-contrast ink artifacts.
+4. At render time, every pixel outside the vector SVG `<text>` glyph strokes and clipped circular/rounded/square avatar boundaries stays bit-for-bit identical (`0` changed pixels, zero white/cloudy cleanup patches on any color theme).
 
 ## Event Workflow & Immutable SQLite Snapshots
 

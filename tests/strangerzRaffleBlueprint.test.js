@@ -58,10 +58,11 @@ test('global two-file ticket blueprint (ticket_blueprint.png + details.json) val
   assert.equal(bp.event.time, '09:00 PM IST');
 });
 
-test('global ticket_blueprint.png renders cleanly at 2172x724, cleans all 7 placeholders, and leaves static art & file untouched', async () => {
+test('global ticket_blueprint.png renders cleanly at 2172x724 with zero white patches and zero pixels altered outside overlay boxes', async () => {
   const loader = createTicketBlueprintLoader({ blueprintDir: DEFAULT_TICKET_BLUEPRINT_DIR });
   const valRes = await loader.loadAndValidate();
   assert.equal(valRes.ok, true);
+  assert.equal(valRes.blueprint.placeholderCleanup.enabled, false);
 
   const srcBgPath = valRes.blueprint.imagePath;
   const beforeBgHash = sha256(fs.readFileSync(srcBgPath));
@@ -97,19 +98,53 @@ test('global ticket_blueprint.png renders cleanly at 2172x724, cleans all 7 plac
     sharp(rendered.buffer).ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
   ]);
 
-  function pixelAt(bufObj, x, y) {
-    const i = (y * bufObj.info.width + x) * 4;
-    return [bufObj.data[i], bufObj.data[i + 1], bufObj.data[i + 2]];
+  const W = origRaw.info.width;
+  const H = origRaw.info.height;
+  const avatarBox = {
+    x0: Math.floor((valRes.blueprint.avatar[0].x / 100) * W) - 2,
+    y0: Math.floor((valRes.blueprint.avatar[0].y / 100) * H) - 2,
+    x1: Math.ceil(((valRes.blueprint.avatar[0].x + valRes.blueprint.avatar[0].width) / 100) * W) + 2,
+    y1: Math.ceil(((valRes.blueprint.avatar[0].y + valRes.blueprint.avatar[0].height) / 100) * H) + 2,
+  };
+  const allowedBoxes = [
+    avatarBox,
+    ...valRes.blueprint.dynamicElements.flatMap((el) =>
+      el.placements.map((p) => ({
+        x0: Math.floor((p.x / 100) * W) - 8,
+        y0: Math.floor((p.y / 100) * H) - 8,
+        x1: Math.ceil(((p.x + p.width) / 100) * W) + 8,
+        y1: Math.ceil(((p.y + p.height) / 100) * H) + 8,
+      }))
+    ),
+  ];
+
+  let outsideChanged = 0;
+  let brighterTextHaloPixels = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      const diff =
+        Math.abs(origRaw.data[i] - outRaw.data[i]) +
+        Math.abs(origRaw.data[i + 1] - outRaw.data[i + 1]) +
+        Math.abs(origRaw.data[i + 2] - outRaw.data[i + 2]);
+      if (diff === 0) continue;
+
+      const inAllowed = allowedBoxes.some((r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1);
+      if (!inAllowed) {
+        outsideChanged++;
+      } else {
+        const inAvatar = x >= avatarBox.x0 && x <= avatarBox.x1 && y >= avatarBox.y0 && y <= avatarBox.y1;
+        if (!inAvatar) {
+          const origLum = (origRaw.data[i] + origRaw.data[i + 1] + origRaw.data[i + 2]) / 3;
+          const outLum = (outRaw.data[i] + outRaw.data[i + 1] + outRaw.data[i + 2]) / 3;
+          if (outLum > origLum + 2) brighterTextHaloPixels++;
+        }
+      }
+    }
   }
 
-  for (const [x, y] of [
-    [15, 15],
-    [860, 500],
-    [1765, 497],
-    [800, 360],
-  ]) {
-    assert.deepEqual(pixelAt(outRaw, x, y), pixelAt(origRaw, x, y), `Static pixel at (${x},${y}) must remain untouched`);
-  }
+  assert.equal(outsideChanged, 0, 'Every pixel outside overlay masks must match ticket_blueprint.png byte-for-byte');
+  assert.equal(brighterTextHaloPixels, 0, 'No pale/white cleanup halo pixels may appear inside dynamic text regions');
 });
 
 test('bare ,start captures details.json event values without Discord server/clock fallback and delivers personalized ticket on ,claim', async () => {

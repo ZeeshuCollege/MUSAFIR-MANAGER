@@ -182,26 +182,28 @@ Opened in [src/db/database.js](src/db/database.js) using Node's built-in synchro
 
 ```mermaid
 flowchart TD
-  Start[",start / ,bp validate / ,bp preview"] --> Val["ticketBlueprintRegistry.loadAndValidate()\n- Read ONLY assets/ticket-blueprint/ticket_blueprint.png + details.json\n- Verify realpathSync containment, JSON size, zero forbidden keys\n- Sharp verify PNG dimensions & 0..100% coordinateSystem\n- Validate event config, avatar, dynamic sources, zero BAKED overlap"]
-  Val -- Invalid / Missing --> Fail["Fail Closed\nReject cleanly; ZERO generic or cross-blueprint fallback"]
+  Start[",start / ,bp validate / ,bp preview"] --> Val["ticketBlueprintRegistry.loadAndValidate()\n- Read ONLY assets/ticket-blueprint/ticket_blueprint.png + details.json\n- Verify realpathSync containment, JSON size, zero forbidden keys\n- Sharp verify PNG dimensions & 0..100% coordinateSystem\n- Reject placeholderCleanup.enabled=true & placeholderText\n- verifyCleanDynamicAreas() checks zero printed glyphs inside boxes\n- Validate event config, avatar, dynamic sources, zero BAKED overlap"]
+  Val -- Invalid / Dirty / Missing --> Fail["Fail Closed\nReject cleanly; ZERO generic or cross-blueprint fallback"]
   Val -- Valid --> Snap["On ,start -> Yes:\nPersist PNG BLOB + details.json + SHA-256 hashes\ninto guild_lottery_ticket_blueprints"]
   Snap --> Claim[",claim or ,bp reissue @user"]
   Claim --> CheckSnap{"Has SQLite snapshot?\nVerify SHA-256 + schema"}
-  CheckSnap -- Yes --> Inpaint["background-aware-local-cleanup\nFail closed if placeholder unidentified;\nonion-peel parchment restore"]
+  CheckSnap -- Yes --> RenderPath{"Legacy snapshot\nwith cleanup enabled?"}
   CheckSnap -- No --> Legacy{"Pre-migration legacy blueprintId?"}
-  Legacy -- Yes & Present --> Inpaint
+  Legacy -- Yes & Present --> RenderPath
   Legacy -- Missing / None --> Fail
-  Inpaint --> Avatar["Fetch Discord CDN Avatar\nHTTPS cdn.discordapp.com only, redirect: error, <= 4MB\nCover/contain resize + circle/rounded/square mask + optional border"]
-  Avatar --> SVG["Build SVG Overlays\nshrink-to-fit / clip, rotation, letterSpacing, baseline,\nXML entity escaping, hard <clipPath> guard"]
-  SVG --> Comp["Sharp .composite([avatarLayers, svgBuffer])\nOriginal PNG dimensions & source file on disk UNTOUCHED"]
+  RenderPath -- Clean v2 Default --> Avatar["Fetch Discord CDN Avatar\nHTTPS cdn.discordapp.com only, redirect: error, <= 4MB\nCover/contain resize + circle/rounded/square mask + optional border"]
+  RenderPath -- Legacy Only --> Inpaint["Distant clean-donor local synthesis\n(zero rim smear; fails closed if unidentified)"] --> Avatar
+  Avatar --> SVG["Build Transparent SVG Overlays\nshrink-to-fit [>=6px], hard <clipPath> box clamping,\nXML entity escaping, ZERO background rects"]
+  SVG --> Comp["Sharp .composite([avatarLayers, svgBuffer])\n0 pixels modified outside overlay masks"]
   Comp --> Out["Lossless PNG Buffer -> Discord DM / PrivateThread"]
 ```
 
-### Refactored Two-File Architecture & Snapshot Model
+### Refactored Two-File Architecture & Clean Rendering Model
 
 1. **Single Manually Maintained Configuration (`assets/ticket-blueprint/`):**
-   - `ticket_blueprint.png`: Original ticket PNG artwork (never regenerated, stretched, or overwritten).
-   - `details.json` (`schemaVersion: 2`, strictly **`0..100` normalized percentages** from top-left): Declares `image`, `event` (`title`, `subtitle`, `hostName`, `date`, `time`, `inviteLink`, `prizePool`, `quote`, `description`, `customFields`), `avatar` (`shape`, `crop`, optional `border`), `placeholderCleanup`, and classified `textElements[]` (`BAKED`, `EVENT_DYNAMIC`, `USER_DYNAMIC`, `MANUAL_DYNAMIC`) including repeated `placements`.
+   - `ticket_blueprint.png`: Clean ticket PNG artwork with genuinely empty dynamic regions (never regenerated, stretched, or overwritten; zero runtime white-patch cleanup).
+   - `details.json` (`schemaVersion: 2`, strictly **`0..100` normalized percentages** from top-left): Declares `image`, `event` (`title`, `subtitle`, `hostName`, `date`, `time`, `inviteLink`, `prizePool`, `quote`, `description`, `customFields`), `avatar` (`shape`, `crop`, optional `border`), `placeholderCleanup` (`enabled: false, method: "none"`), and classified `textElements[]` (`BAKED`, `EVENT_DYNAMIC`, `USER_DYNAMIC`, `MANUAL_DYNAMIC`) including repeated `placements`.
+   - `verifyCleanDynamicAreas()` enforces theme-agnostic clean dynamic areas (works across cream parchment, dark gradients, colored cards) and rejects uncleaned placeholder glyphs upfront.
    - Discord guild name / current clock fallbacks are **disabled** for `schemaVersion: 2`: every `EVENT_DYNAMIC` value comes strictly from `details.json`'s `event` section.
 2. **Immutable Archival Snapshots (`guild_lottery_ticket_blueprints`):**
    - Inserted inside the same `BEGIN IMMEDIATE` transaction as `guild_lotteries` upon confirming `,start`.
@@ -235,9 +237,9 @@ flowchart TD
 1. **No In-Process Log Rotation:** `logs/bot.log` is append-only (`fs.createWriteStream(..., { flags: 'a' })`). Under sustained high-traffic production workloads, configure external log rotation (`logrotate` / container driver).
 2. **Discord CDN Availability & Closed DMs During Mass Reminders:** `reminder` skips members with closed DMs cleanly (reporting `Closed / Failed DMs` without creating `500` fallback threads), and avatar fetches timeout after `5s` falling back to an initial monogram inside the portrait slot.
 3. **Host Fonts & Sharp Native Binaries:** SVG text rendering (`serif`, `sans-serif`, `cursive`) depends on host OS Pango/Fontconfig fonts (`Arial` / system fallback fonts on Windows vs Linux if deployed to a container — install `fontconfig` + serif/sans/cursive fonts in production Dockerfiles and verify with `,bp preview`).
-4. **Uninstalled External Security CLIs:** Host shell lacks `semgrep`, `gitleaks`, `trufflehog`, `trivy`, `osv-scanner`, `docker`, and `decepticon` CLI binaries; current assurance comes from `npm test` (`49/49` passing across `18` test files), `npm audit --omit=dev` (`0` vulnerabilities), PowerShell `Select-String` SAST/secret sweeps, live Gateway startup smoke checks, and manual security review.
+4. **Uninstalled External Security CLIs:** Host shell lacks `semgrep`, `gitleaks`, `trufflehog`, `trivy`, `osv-scanner`, `docker`, and `decepticon` CLI binaries; current assurance comes from `npm test` (`50/50` passing across `18` test files), `npm audit --omit=dev` (`0` vulnerabilities), PowerShell `Select-String` SAST/secret sweeps, live Gateway startup smoke checks, and manual security review.
 
-### 5.3 Test Suite Coverage Inventory (18 Test Suites / 49 Passing Cases)
+### 5.3 Test Suite Coverage Inventory (18 Test Suites / 50 Passing Cases)
 
 | Test File | What It Verifies |
 |---|---|
@@ -250,8 +252,8 @@ flowchart TD
 | [tests/vcStore.test.js](tests/vcStore.test.js) / [tests/vcCommands.test.js](tests/vcCommands.test.js) | Active VC segment splitting across `18:30Z` IST midnight, mute/deaf/AFK breakdowns, crash orphan discard, `,vc`, `,lb vc`, `,lb dvc`, SQLite legacy column migration |
 | [tests/giveaway.test.js](tests/giveaway.test.js) | Linear duration parsing `[1s..30d]`, duplicate `🎁` defense, CSPRNG finalization & `greroll` reply verification, restart persistence |
 | [tests/lottery.test.js](tests/lottery.test.js) | Single active lottery constraint, `start`/`end`/`reminder` confirm replay/hijack checks, `vc set` Voice/Stage enforcement, blocked `reminder`/`draw` before `vc set`, VC reset across new lotteries, DM + `PrivateThread` fallback + rollback |
-| [tests/ticketBlueprint.test.js](tests/ticketBlueprint.test.js) | Two-file loader validation, error classes, `BAKED` overlap & fail-closed cleanup, snapshot DB persistence across restarts, active/old file replacement isolation, reissue preservation, legacy compatibility |
-| [tests/strangerzRaffleBlueprint.test.js](tests/strangerzRaffleBlueprint.test.js) | Live `assets/ticket-blueprint/ticket_blueprint.png` + `details.json` validation (`2172×724`, `schemaVersion: 2`), seamless cleanup of all 7 placeholders, bare `,start` snapshot capture without server/clock fallback |
+| [tests/ticketBlueprint.test.js](tests/ticketBlueprint.test.js) | Two-file loader validation, error classes, cleanliness pre-flight & `BAKED` overlap rejection, multi-theme pixel invariance (`0` white patches & `0` overflow across dark gradients/transparent avatars), snapshot DB persistence across restarts, active/old file replacement isolation, reissue preservation, legacy compatibility |
+| [tests/strangerzRaffleBlueprint.test.js](tests/strangerzRaffleBlueprint.test.js) | Live `assets/ticket-blueprint/ticket_blueprint.png` + `details.json` validation (`2172×724`, `schemaVersion: 2`, `placeholderCleanup.enabled=false`), byte-for-byte pixel preservation outside overlay boxes & zero white halos, bare `,start` snapshot capture without server/clock fallback |
 | [tests/istTime.test.js](tests/istTime.test.js), [tests/logger.test.js](tests/logger.test.js), [tests/pagination.test.js](tests/pagination.test.js), [tests/ping.test.js](tests/ping.test.js), [tests/ui.test.js](tests/ui.test.js) | IST boundary math, secret/CRLF log scrubbing, Secondary pagination ownership, cold-start `Syncing` ping, Rose Purple theme & safe mentions |
 
 ---
@@ -439,9 +441,8 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
     "preserveSurroundingArtwork": true
   },
   "placeholderCleanup": {
-    "enabled": true,
-    "method": "background-aware-local-cleanup",
-    "failIfUnidentified": true
+    "enabled": false,
+    "method": "none"
   },
   "textElements": [
     {
@@ -458,7 +459,6 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
       "label": "Main event title",
       "classification": "EVENT_DYNAMIC",
       "source": "event.title",
-      "placeholderText": "{EVENT_TITLE}",
       "x": 14.5,
       "y": 24.5,
       "width": 47.5,
@@ -478,7 +478,6 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
       "label": "Sequential zero-padded ticket number",
       "classification": "USER_DYNAMIC",
       "source": "ticket.number",
-      "placeholderText": "{TICKET_NUMBER}",
       "placements": [
         {
           "x": 74.8,
@@ -525,6 +524,13 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
 4. **`MANUAL_DYNAMIC`** — Admin-configured custom string declared directly in `text`.
 
 ---
+
+## Clean Artwork Rule (Zero Runtime Cleanup Patches)
+
+1. **`ticket_blueprint.png` must have genuinely blank dynamic regions** containing only its own clean background texture/gradient (no printed `{PLACEHOLDER}` text).
+2. **`placeholderCleanup.enabled` must stay `false`** (`"method": "none"`) for `schemaVersion: 2`, and dynamic fields must omit `"placeholderText"`.
+3. During `,bp validate` and `,start`, the validator inspects every dynamic bounding box via Sharp (`verifyCleanDynamicAreas`) and rejects blueprints containing printed text or high-contrast ink artifacts.
+4. At render time, every pixel outside the vector SVG `<text>` glyph strokes and clipped circular/rounded/square avatar boundaries stays bit-for-bit identical (`0` changed pixels, zero white/cloudy cleanup patches on any color theme).
 
 ## Event Workflow & Immutable SQLite Snapshots
 
@@ -588,9 +594,8 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
     "preserveSurroundingArtwork": true
   },
   "placeholderCleanup": {
-    "enabled": true,
-    "method": "background-aware-local-cleanup",
-    "failIfUnidentified": true
+    "enabled": false,
+    "method": "none"
   },
   "textElements": [
     {
@@ -634,7 +639,6 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
       "label": "Vertical event host attribution on left border",
       "classification": "EVENT_DYNAMIC",
       "source": "event.hostName",
-      "placeholderText": "{HOST_NAME}",
       "x": 4.7,
       "y": 15.0,
       "width": 4.5,
@@ -656,7 +660,6 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
       "label": "Main event title banner",
       "classification": "EVENT_DYNAMIC",
       "source": "event.title",
-      "placeholderText": "{EVENT_TITLE}",
       "x": 14.5,
       "y": 24.5,
       "width": 47.5,
@@ -676,7 +679,6 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
       "label": "Event date column on main panel",
       "classification": "EVENT_DYNAMIC",
       "source": "event.date",
-      "placeholderText": "{EVENT_DATE}",
       "x": 22.2,
       "y": 65.5,
       "width": 15.8,
@@ -696,7 +698,6 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
       "label": "Event time column on main panel",
       "classification": "EVENT_DYNAMIC",
       "source": "event.time",
-      "placeholderText": "{EVENT_TIME}",
       "x": 39.7,
       "y": 65.5,
       "width": 19.0,
@@ -716,10 +717,9 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
       "label": "Participant Discord username under portrait wreath",
       "classification": "USER_DYNAMIC",
       "source": "user.username",
-      "placeholderText": "{Username}",
-      "x": 74.4,
+      "x": 76.1,
       "y": 54.5,
-      "width": 19.0,
+      "width": 15.6,
       "height": 9.0,
       "fontFamily": "cursive",
       "fontSize": 52,
@@ -736,7 +736,6 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
       "label": "Sequential zero-padded ticket number on stub",
       "classification": "USER_DYNAMIC",
       "source": "ticket.number",
-      "placeholderText": "{TICKET_NUMBER}",
       "x": 74.8,
       "y": 72.2,
       "width": 18.5,
@@ -757,11 +756,10 @@ All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages 
       "label": "Claim date timestamp next to CLAIMED ON:",
       "classification": "USER_DYNAMIC",
       "source": "ticket.claimDate",
-      "placeholderText": "{CLAIM_DATE}",
-      "x": 81.35,
-      "y": 82.0,
-      "width": 11.4,
-      "height": 5.1,
+      "x": 83.05,
+      "y": 85.4,
+      "width": 10.2,
+      "height": 3.5,
       "fontFamily": "sans-serif",
       "fontSize": 21,
       "fontWeight": "600",
@@ -3782,6 +3780,114 @@ function isSupportedV2EventSource(source) {
 }
 
 /**
+ * Inspects dynamic text bounding boxes inside `imageBuffer` across ANY background theme
+ * (light parchment, dark obsidian, colored gradients, subtle grain) to detect uncleaned
+ * printed placeholder text or high-contrast glyph artifacts so runtime patch cleanup isn't needed.
+ */
+async function verifyCleanDynamicAreas(imageBuffer, dynamicElements, errors) {
+  if (dynamicElements.length === 0) return;
+
+  const { data, info } = await sharp(imageBuffer, { limitInputPixels: MAX_IMAGE_PIXELS })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const W = info.width;
+  const H = info.height;
+  const lumAt = (x, y) => {
+    const o = (y * W + x) * 4;
+    return (data[o] + data[o + 1] + data[o + 2]) / 3;
+  };
+
+  for (const el of dynamicElements) {
+    if (el.classification === 'BAKED') continue;
+    for (let pIdx = 0; pIdx < el.placements.length; pIdx++) {
+      const p = el.placements[pIdx];
+      const x0 = Math.max(0, Math.round((p.x / 100) * W) + 2);
+      const y0 = Math.max(0, Math.round((p.y / 100) * H) + 2);
+      const x1 = Math.min(W, Math.round(((p.x + p.width) / 100) * W) - 2);
+      const y1 = Math.min(H, Math.round(((p.y + p.height) / 100) * H) - 2);
+      const bw = x1 - x0;
+      const bh = y1 - y0;
+      if (bw < 12 || bh < 12) continue;
+
+      // Measure dominant per-row luminance (median) so smooth gradients produce ~0 residual
+      const rowMedians = new Float32Array(bh);
+      for (let ry = 0; ry < bh; ry++) {
+        const vals = [];
+        for (let rx = 0; rx < bw; rx += 2) {
+          vals.push(lumAt(x0 + rx, y0 + ry));
+        }
+        vals.sort((a, b) => a - b);
+        rowMedians[ry] = vals[Math.floor(vals.length * 0.5)] ?? 0;
+      }
+
+      // 8-connected high-contrast crisp glyph-like blobs (|lum - localRowMed| >= 58)
+      const visited = new Uint8Array(bw * bh);
+      const glyphComps = [];
+      let totalInk = 0;
+      for (let ry = 0; ry < bh; ry++) {
+        const baseL = rowMedians[ry];
+        for (let rx = 0; rx < bw; rx++) {
+          const bIdx = ry * bw + rx;
+          if (visited[bIdx] || Math.abs(lumAt(x0 + rx, y0 + ry) - baseL) < 58) continue;
+
+          const q = [[rx, ry]];
+          visited[bIdx] = 1;
+          let count = 0;
+          let minX = rx;
+          let maxX = rx;
+          let minY = ry;
+          let maxY = ry;
+
+          while (q.length > 0) {
+            const [cx, cy] = q.pop();
+            count++;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                const nx = cx + dx;
+                const ny = cy + dy;
+                if (nx < 0 || nx >= bw || ny < 0 || ny >= bh) continue;
+                const nIdx = ny * bw + nx;
+                if (!visited[nIdx] && Math.abs(lumAt(x0 + nx, y0 + ny) - rowMedians[ny]) >= 58) {
+                  visited[nIdx] = 1;
+                  q.push([nx, ny]);
+                }
+              }
+            }
+          }
+
+          const spanX = maxX - minX + 1;
+          const spanY = maxY - minY + 1;
+          if (
+            count >= 12 &&
+            count <= 2500 &&
+            spanX >= 3 &&
+            spanY >= 6 &&
+            spanX < bw * 0.85
+          ) {
+            glyphComps.push(count);
+            totalInk += count;
+          }
+        }
+      }
+
+      if (glyphComps.length >= 4 && totalInk >= Math.max(80, Math.round(bw * bh * 0.012))) {
+        errors.push(
+          `Dynamic field "${el.id}" placement [${pIdx}] appears to contain uncleaned printed text or stray ink glyphs inside \`ticket_blueprint.png\` (${glyphComps.length} high-contrast components). Provide clean artwork with empty dynamic regions.`
+        );
+      }
+    }
+  }
+}
+
+/**
  * Parses and strictly validates the refactored single-blueprint configuration (`details.json`)
  * together with its master PNG buffer (`ticket_blueprint.png`), both for live loads and immutable DB snapshots.
  */
@@ -3790,6 +3896,8 @@ export async function validateDetailsAndImageBuffer({
   detailsJson,
   imageFilename = TICKET_IMAGE_FILENAME,
   imagePath = null,
+  allowLegacyCleanup = false,
+  verifyCleanAreas = true,
 }) {
   const errors = [];
 
@@ -3896,18 +4004,26 @@ export async function validateDetailsAndImageBuffer({
   }
 
   let placeholderCleanup = {
-    enabled: true,
-    method: 'background-aware-local-cleanup',
-    failIfUnidentified: true,
+    enabled: false,
+    method: 'none',
+    failIfUnidentified: false,
   };
   if (parsed.placeholderCleanup !== undefined) {
     if (!isPlainObject(parsed.placeholderCleanup)) {
       errors.push('"placeholderCleanup" must be an object.');
     } else {
-      const enabled = parsed.placeholderCleanup.enabled !== false;
-      const method = String(parsed.placeholderCleanup.method ?? 'background-aware-local-cleanup').trim();
-      if (enabled && method !== 'background-aware-local-cleanup') {
+      const enabled = parsed.placeholderCleanup.enabled === true;
+      const method = enabled
+        ? String(parsed.placeholderCleanup.method ?? 'background-aware-local-cleanup').trim()
+        : String(parsed.placeholderCleanup.method ?? 'none').trim();
+      if (enabled && !allowLegacyCleanup) {
+        errors.push(
+          '"placeholderCleanup.enabled" must be false for clean two-file blueprints; clean placeholders directly in `ticket_blueprint.png` so no destructive runtime pixel patches run.'
+        );
+      } else if (enabled && method !== 'background-aware-local-cleanup') {
         errors.push('"placeholderCleanup.method" must be "background-aware-local-cleanup".');
+      } else if (!enabled && method !== 'none' && method !== '' && method !== 'background-aware-local-cleanup') {
+        errors.push('"placeholderCleanup.method" must be "none" when disabled.');
       }
       placeholderCleanup = {
         enabled,
@@ -4027,6 +4143,12 @@ export async function validateDetailsAndImageBuffer({
         .map((p, pIdx) => validateDynamicPlacement(p, placementDefaults, `${ctx}(${elId})[${pIdx}]`, errors))
         .filter(Boolean);
 
+      if (!allowLegacyCleanup && validatedPlacements.some((p) => Boolean(p.placeholderText))) {
+        errors.push(
+          `Dynamic element "${elId}" defines "placeholderText" inside a clean two-file blueprint. Clean placeholders out of \`ticket_blueprint.png\` and omit "placeholderText".`
+        );
+      }
+
       dynamicElements.push({
         id: elId,
         label,
@@ -4060,6 +4182,13 @@ export async function validateDetailsAndImageBuffer({
 
   if (errors.length > 0) {
     return { ok: false, errors };
+  }
+
+  if (verifyCleanAreas && !allowLegacyCleanup) {
+    await verifyCleanDynamicAreas(imageBuffer, dynamicElements, errors);
+    if (errors.length > 0) {
+      return { ok: false, errors };
+    }
   }
 
   const imageSha256 = crypto.createHash('sha256').update(imageBuffer).digest('hex');
@@ -4107,6 +4236,8 @@ export async function validateBlueprintSnapshot(snapshot) {
     imageBuffer: snapshot.imagePng,
     detailsJson: snapshot.detailsJson,
     imageFilename: TICKET_IMAGE_FILENAME,
+    allowLegacyCleanup: true,
+    verifyCleanAreas: false,
   });
 }
 
@@ -4485,8 +4616,10 @@ async function cleanPlaceholderGlyphsInMemory(
 
   const cleanMask = new Uint8Array(w * h);
   const protectedMask = new Uint8Array(w * h);
+  const unsafeRimMask = new Uint8Array(w * h);
   const placementOverrides = new Map();
   const unidentifiedErrors = [];
+  const donorRequests = [];
 
   for (const el of dynamicElements) {
     for (const p of el.placements) {
@@ -4663,15 +4796,15 @@ async function cleanPlaceholderGlyphsInMemory(
       let cleanedMinY = Infinity;
       let cleanedMaxY = -Infinity;
 
-      // Mark kept placeholder pixels + 3px anti-alias halo (never touching protectedMask)
+      // Mark kept placeholder pixels + 4px anti-alias halo (never touching protectedMask)
       for (const c of keptComps) {
         for (const [cx, cy] of c.pixels) {
           cleanedMinX = Math.min(cleanedMinX, cx);
           cleanedMaxX = Math.max(cleanedMaxX, cx);
           cleanedMinY = Math.min(cleanedMinY, cy);
           cleanedMaxY = Math.max(cleanedMaxY, cy);
-          for (let dy = -3; dy <= 3; dy++) {
-            for (let dx = -3; dx <= 3; dx++) {
+          for (let dy = -4; dy <= 4; dy++) {
+            for (let dx = -4; dx <= 4; dx++) {
               const nx = cx + dx;
               const ny = cy + dy;
               if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
@@ -4681,8 +4814,19 @@ async function cleanPlaceholderGlyphsInMemory(
               }
             }
           }
+          for (let dy = -10; dy <= 10; dy++) {
+            for (let dx = -10; dx <= 10; dx++) {
+              const nx = cx + dx;
+              const ny = cy + dy;
+              if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+                unsafeRimMask[ny * w + nx] = 1;
+              }
+            }
+          }
         }
       }
+
+      donorRequests.push({ x0, y0, x1, y1, bgLum: parchmentLum });
 
       if (Number.isFinite(cleanedMinX) && !isRotatedVertical && p.align === 'left') {
         placementOverrides.set(p, {
@@ -4698,59 +4842,64 @@ async function cleanPlaceholderGlyphsInMemory(
     throw new Error(unidentifiedErrors.join(' '));
   }
 
-  // Onion-peel texture-preserving restoration from clean parchment neighbors
-  const remaining = [];
-  for (let i = 0; i < w * h; i++) {
-    if (cleanMask[i]) remaining.push(i);
-  }
-
-  const workingMask = new Uint8Array(cleanMask);
-  let active = remaining;
-  for (let pass = 0; pass < 32 && active.length > 0; pass++) {
-    const nextActive = [];
-    const filledThisPass = [];
-    for (const idx of active) {
-      const x = idx % w;
-      const y = (idx / w) | 0;
-      let sumR = 0;
-      let sumG = 0;
-      let sumB = 0;
-      let weightSum = 0;
-
-      for (let dy = -2; dy <= 2; dy++) {
-        for (let dx = -2; dx <= 2; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const nx = x + dx;
-          const ny = y + dy;
-          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-          const nidx = ny * w + nx;
-          if (workingMask[nidx]) continue;
-          const dist2 = dx * dx + dy * dy;
-          const wt = 1 / dist2;
-          const pOff = nidx * 4;
-          sumR += pixels[pOff] * wt;
-          sumG += pixels[pOff + 1] * wt;
-          sumB += pixels[pOff + 2] * wt;
-          weightSum += wt;
+  // Synthesize cleaned placeholder pixels strictly from verified clean local background donors
+  // outside halo rims (prevents pale edge-rim smear across cleaned glyph shapes)
+  const origSnapshot = new Uint8Array(pixels);
+  for (const req of donorRequests) {
+    const donors = [];
+    const pad = 44;
+    const dx0 = Math.max(4, req.x0 - pad);
+    const dy0 = Math.max(4, req.y0 - pad);
+    const dx1 = Math.min(w - 4, req.x1 + pad);
+    const dy1 = Math.min(h - 4, req.y1 + pad);
+    for (let y = dy0; y < dy1; y += 2) {
+      for (let x = dx0; x < dx1; x += 2) {
+        const idx = y * w + x;
+        if (cleanMask[idx] || protectedMask[idx] || unsafeRimMask[idx]) continue;
+        const l = lumAt(x, y);
+        if (l >= req.bgLum - 16 && l <= req.bgLum + 10) {
+          const o = idx * 4;
+          donors.push({ x, y, r: origSnapshot[o], g: origSnapshot[o + 1], b: origSnapshot[o + 2] });
         }
       }
+    }
+    if (donors.length === 0) continue;
 
-      if (weightSum > 0) {
-        const grain = (((x * 37 + y * 73) & 3) - 1.5) * 1.1;
-        const pOff = idx * 4;
-        pixels[pOff] = Math.min(255, Math.max(0, Math.round(sumR / weightSum + grain)));
-        pixels[pOff + 1] = Math.min(255, Math.max(0, Math.round(sumG / weightSum + grain)));
-        pixels[pOff + 2] = Math.min(255, Math.max(0, Math.round(sumB / weightSum + grain)));
-        filledThisPass.push(idx);
-      } else {
-        nextActive.push(idx);
+    for (let y = Math.max(0, req.y0 - 8); y < Math.min(h, req.y1 + 8); y++) {
+      for (let x = Math.max(0, req.x0 - 8); x < Math.min(w, req.x1 + 8); x++) {
+        const tidx = y * w + x;
+        if (!cleanMask[tidx]) continue;
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let wSum = 0;
+        const stride = Math.max(1, Math.floor(donors.length / 160));
+        for (let k = 0; k < donors.length; k += stride) {
+          const d = donors[k];
+          const ddx = x - d.x;
+          const ddy = y - d.y;
+          const dist2 = ddx * ddx + ddy * ddy + 25;
+          if (dist2 > 140 * 140) continue;
+          const wt = 1 / dist2;
+          sumR += d.r * wt;
+          sumG += d.g * wt;
+          sumB += d.b * wt;
+          wSum += wt;
+        }
+        const baseR = wSum > 0 ? sumR / wSum : donors[0].r;
+        const baseG = wSum > 0 ? sumG / wSum : donors[0].g;
+        const baseB = wSum > 0 ? sumB / wSum : donors[0].b;
+        const donorPick = donors[Math.abs((x * 73856093) ^ (y * 19349663)) % donors.length];
+        const grainR = Math.max(-4, Math.min(4, donorPick.r - baseR));
+        const grainG = Math.max(-4, Math.min(4, donorPick.g - baseG));
+        const grainB = Math.max(-4, Math.min(4, donorPick.b - baseB));
+        const pOff = tidx * 4;
+        pixels[pOff] = Math.min(255, Math.max(0, Math.round(baseR + grainR * 0.6)));
+        pixels[pOff + 1] = Math.min(255, Math.max(0, Math.round(baseG + grainG * 0.6)));
+        pixels[pOff + 2] = Math.min(255, Math.max(0, Math.round(baseB + grainB * 0.6)));
+        cleanMask[tidx] = 0;
       }
     }
-    for (const idx of filledThisPass) {
-      workingMask[idx] = 0;
-    }
-    if (filledThisPass.length === 0) break;
-    active = nextActive;
   }
 
   const cleanedBuffer = await sharp(pixels, { raw: { width: w, height: h, channels: 4 } })
@@ -4905,7 +5054,7 @@ async function fitTextSize({ safeText, placement, initialFontSize, availFlowPx, 
     return initialFontSize;
   }
 
-  let fontSize = Math.min(initialFontSize, Math.max(10, Math.floor(availCrossPx)));
+  let fontSize = Math.min(initialFontSize, Math.max(6, Math.floor(availCrossPx)));
   const probeW = Math.max(600, Math.round(availFlowPx * 4));
   const probeH = Math.max(200, Math.round(fontSize * 2.4));
   const letterSpacingAttr =
@@ -4928,12 +5077,12 @@ async function fitTextSize({ safeText, placement, initialFontSize, availFlowPx, 
     const measuredH = trimmed.info.height;
     if (measuredW > availFlowPx || measuredH > availCrossPx) {
       const ratio = Math.min(availFlowPx / measuredW, availCrossPx / measuredH) * 0.96;
-      fontSize = Math.max(10, Math.floor(fontSize * ratio));
+      fontSize = Math.max(6, Math.floor(fontSize * ratio));
     }
   } catch {
     const estWidth = safeText.length * fontSize * 0.62;
     if (estWidth > availFlowPx) {
-      fontSize = Math.max(10, Math.floor((fontSize * availFlowPx) / estWidth));
+      fontSize = Math.max(6, Math.floor((fontSize * availFlowPx) / estWidth));
     }
   }
 
@@ -4995,7 +5144,7 @@ async function buildTextOverlayItem(clipId, rawValue, placement, overrideBox, im
     ` dominant-baseline="${baseline}"` +
     `${transformAttr}>${safeText}</text>`;
 
-  if (placement.fitText === 'shrink-to-fit' || placement.fitText === 'none' || isRotatedVertical) {
+  if (placement.fitText === 'none') {
     return { clipDef: '', textNode: textEl };
   }
 
@@ -5043,7 +5192,7 @@ export async function renderTicketFromBlueprint({
   );
   if (
     hasAnyPlaceholder &&
-    blueprint.placeholderCleanup?.enabled !== false &&
+    blueprint.placeholderCleanup?.enabled === true &&
     blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup'
   ) {
     const bgHash = crypto.createHash('sha256').update(bgBuffer).digest('hex');

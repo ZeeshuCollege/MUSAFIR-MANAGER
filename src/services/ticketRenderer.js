@@ -109,8 +109,10 @@ async function cleanPlaceholderGlyphsInMemory(
 
   const cleanMask = new Uint8Array(w * h);
   const protectedMask = new Uint8Array(w * h);
+  const unsafeRimMask = new Uint8Array(w * h);
   const placementOverrides = new Map();
   const unidentifiedErrors = [];
+  const donorRequests = [];
 
   for (const el of dynamicElements) {
     for (const p of el.placements) {
@@ -287,15 +289,15 @@ async function cleanPlaceholderGlyphsInMemory(
       let cleanedMinY = Infinity;
       let cleanedMaxY = -Infinity;
 
-      // Mark kept placeholder pixels + 3px anti-alias halo (never touching protectedMask)
+      // Mark kept placeholder pixels + 4px anti-alias halo (never touching protectedMask)
       for (const c of keptComps) {
         for (const [cx, cy] of c.pixels) {
           cleanedMinX = Math.min(cleanedMinX, cx);
           cleanedMaxX = Math.max(cleanedMaxX, cx);
           cleanedMinY = Math.min(cleanedMinY, cy);
           cleanedMaxY = Math.max(cleanedMaxY, cy);
-          for (let dy = -3; dy <= 3; dy++) {
-            for (let dx = -3; dx <= 3; dx++) {
+          for (let dy = -4; dy <= 4; dy++) {
+            for (let dx = -4; dx <= 4; dx++) {
               const nx = cx + dx;
               const ny = cy + dy;
               if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
@@ -305,8 +307,19 @@ async function cleanPlaceholderGlyphsInMemory(
               }
             }
           }
+          for (let dy = -10; dy <= 10; dy++) {
+            for (let dx = -10; dx <= 10; dx++) {
+              const nx = cx + dx;
+              const ny = cy + dy;
+              if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+                unsafeRimMask[ny * w + nx] = 1;
+              }
+            }
+          }
         }
       }
+
+      donorRequests.push({ x0, y0, x1, y1, bgLum: parchmentLum });
 
       if (Number.isFinite(cleanedMinX) && !isRotatedVertical && p.align === 'left') {
         placementOverrides.set(p, {
@@ -322,59 +335,64 @@ async function cleanPlaceholderGlyphsInMemory(
     throw new Error(unidentifiedErrors.join(' '));
   }
 
-  // Onion-peel texture-preserving restoration from clean parchment neighbors
-  const remaining = [];
-  for (let i = 0; i < w * h; i++) {
-    if (cleanMask[i]) remaining.push(i);
-  }
-
-  const workingMask = new Uint8Array(cleanMask);
-  let active = remaining;
-  for (let pass = 0; pass < 32 && active.length > 0; pass++) {
-    const nextActive = [];
-    const filledThisPass = [];
-    for (const idx of active) {
-      const x = idx % w;
-      const y = (idx / w) | 0;
-      let sumR = 0;
-      let sumG = 0;
-      let sumB = 0;
-      let weightSum = 0;
-
-      for (let dy = -2; dy <= 2; dy++) {
-        for (let dx = -2; dx <= 2; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const nx = x + dx;
-          const ny = y + dy;
-          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-          const nidx = ny * w + nx;
-          if (workingMask[nidx]) continue;
-          const dist2 = dx * dx + dy * dy;
-          const wt = 1 / dist2;
-          const pOff = nidx * 4;
-          sumR += pixels[pOff] * wt;
-          sumG += pixels[pOff + 1] * wt;
-          sumB += pixels[pOff + 2] * wt;
-          weightSum += wt;
+  // Synthesize cleaned placeholder pixels strictly from verified clean local background donors
+  // outside halo rims (prevents pale edge-rim smear across cleaned glyph shapes)
+  const origSnapshot = new Uint8Array(pixels);
+  for (const req of donorRequests) {
+    const donors = [];
+    const pad = 44;
+    const dx0 = Math.max(4, req.x0 - pad);
+    const dy0 = Math.max(4, req.y0 - pad);
+    const dx1 = Math.min(w - 4, req.x1 + pad);
+    const dy1 = Math.min(h - 4, req.y1 + pad);
+    for (let y = dy0; y < dy1; y += 2) {
+      for (let x = dx0; x < dx1; x += 2) {
+        const idx = y * w + x;
+        if (cleanMask[idx] || protectedMask[idx] || unsafeRimMask[idx]) continue;
+        const l = lumAt(x, y);
+        if (l >= req.bgLum - 16 && l <= req.bgLum + 10) {
+          const o = idx * 4;
+          donors.push({ x, y, r: origSnapshot[o], g: origSnapshot[o + 1], b: origSnapshot[o + 2] });
         }
       }
+    }
+    if (donors.length === 0) continue;
 
-      if (weightSum > 0) {
-        const grain = (((x * 37 + y * 73) & 3) - 1.5) * 1.1;
-        const pOff = idx * 4;
-        pixels[pOff] = Math.min(255, Math.max(0, Math.round(sumR / weightSum + grain)));
-        pixels[pOff + 1] = Math.min(255, Math.max(0, Math.round(sumG / weightSum + grain)));
-        pixels[pOff + 2] = Math.min(255, Math.max(0, Math.round(sumB / weightSum + grain)));
-        filledThisPass.push(idx);
-      } else {
-        nextActive.push(idx);
+    for (let y = Math.max(0, req.y0 - 8); y < Math.min(h, req.y1 + 8); y++) {
+      for (let x = Math.max(0, req.x0 - 8); x < Math.min(w, req.x1 + 8); x++) {
+        const tidx = y * w + x;
+        if (!cleanMask[tidx]) continue;
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let wSum = 0;
+        const stride = Math.max(1, Math.floor(donors.length / 160));
+        for (let k = 0; k < donors.length; k += stride) {
+          const d = donors[k];
+          const ddx = x - d.x;
+          const ddy = y - d.y;
+          const dist2 = ddx * ddx + ddy * ddy + 25;
+          if (dist2 > 140 * 140) continue;
+          const wt = 1 / dist2;
+          sumR += d.r * wt;
+          sumG += d.g * wt;
+          sumB += d.b * wt;
+          wSum += wt;
+        }
+        const baseR = wSum > 0 ? sumR / wSum : donors[0].r;
+        const baseG = wSum > 0 ? sumG / wSum : donors[0].g;
+        const baseB = wSum > 0 ? sumB / wSum : donors[0].b;
+        const donorPick = donors[Math.abs((x * 73856093) ^ (y * 19349663)) % donors.length];
+        const grainR = Math.max(-4, Math.min(4, donorPick.r - baseR));
+        const grainG = Math.max(-4, Math.min(4, donorPick.g - baseG));
+        const grainB = Math.max(-4, Math.min(4, donorPick.b - baseB));
+        const pOff = tidx * 4;
+        pixels[pOff] = Math.min(255, Math.max(0, Math.round(baseR + grainR * 0.6)));
+        pixels[pOff + 1] = Math.min(255, Math.max(0, Math.round(baseG + grainG * 0.6)));
+        pixels[pOff + 2] = Math.min(255, Math.max(0, Math.round(baseB + grainB * 0.6)));
+        cleanMask[tidx] = 0;
       }
     }
-    for (const idx of filledThisPass) {
-      workingMask[idx] = 0;
-    }
-    if (filledThisPass.length === 0) break;
-    active = nextActive;
   }
 
   const cleanedBuffer = await sharp(pixels, { raw: { width: w, height: h, channels: 4 } })
@@ -529,7 +547,7 @@ async function fitTextSize({ safeText, placement, initialFontSize, availFlowPx, 
     return initialFontSize;
   }
 
-  let fontSize = Math.min(initialFontSize, Math.max(10, Math.floor(availCrossPx)));
+  let fontSize = Math.min(initialFontSize, Math.max(6, Math.floor(availCrossPx)));
   const probeW = Math.max(600, Math.round(availFlowPx * 4));
   const probeH = Math.max(200, Math.round(fontSize * 2.4));
   const letterSpacingAttr =
@@ -552,12 +570,12 @@ async function fitTextSize({ safeText, placement, initialFontSize, availFlowPx, 
     const measuredH = trimmed.info.height;
     if (measuredW > availFlowPx || measuredH > availCrossPx) {
       const ratio = Math.min(availFlowPx / measuredW, availCrossPx / measuredH) * 0.96;
-      fontSize = Math.max(10, Math.floor(fontSize * ratio));
+      fontSize = Math.max(6, Math.floor(fontSize * ratio));
     }
   } catch {
     const estWidth = safeText.length * fontSize * 0.62;
     if (estWidth > availFlowPx) {
-      fontSize = Math.max(10, Math.floor((fontSize * availFlowPx) / estWidth));
+      fontSize = Math.max(6, Math.floor((fontSize * availFlowPx) / estWidth));
     }
   }
 
@@ -619,7 +637,7 @@ async function buildTextOverlayItem(clipId, rawValue, placement, overrideBox, im
     ` dominant-baseline="${baseline}"` +
     `${transformAttr}>${safeText}</text>`;
 
-  if (placement.fitText === 'shrink-to-fit' || placement.fitText === 'none' || isRotatedVertical) {
+  if (placement.fitText === 'none') {
     return { clipDef: '', textNode: textEl };
   }
 
@@ -667,7 +685,7 @@ export async function renderTicketFromBlueprint({
   );
   if (
     hasAnyPlaceholder &&
-    blueprint.placeholderCleanup?.enabled !== false &&
+    blueprint.placeholderCleanup?.enabled === true &&
     blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup'
   ) {
     const bgHash = crypto.createHash('sha256').update(bgBuffer).digest('hex');

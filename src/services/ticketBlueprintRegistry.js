@@ -483,6 +483,114 @@ function isSupportedV2EventSource(source) {
 }
 
 /**
+ * Inspects dynamic text bounding boxes inside `imageBuffer` across ANY background theme
+ * (light parchment, dark obsidian, colored gradients, subtle grain) to detect uncleaned
+ * printed placeholder text or high-contrast glyph artifacts so runtime patch cleanup isn't needed.
+ */
+async function verifyCleanDynamicAreas(imageBuffer, dynamicElements, errors) {
+  if (dynamicElements.length === 0) return;
+
+  const { data, info } = await sharp(imageBuffer, { limitInputPixels: MAX_IMAGE_PIXELS })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const W = info.width;
+  const H = info.height;
+  const lumAt = (x, y) => {
+    const o = (y * W + x) * 4;
+    return (data[o] + data[o + 1] + data[o + 2]) / 3;
+  };
+
+  for (const el of dynamicElements) {
+    if (el.classification === 'BAKED') continue;
+    for (let pIdx = 0; pIdx < el.placements.length; pIdx++) {
+      const p = el.placements[pIdx];
+      const x0 = Math.max(0, Math.round((p.x / 100) * W) + 2);
+      const y0 = Math.max(0, Math.round((p.y / 100) * H) + 2);
+      const x1 = Math.min(W, Math.round(((p.x + p.width) / 100) * W) - 2);
+      const y1 = Math.min(H, Math.round(((p.y + p.height) / 100) * H) - 2);
+      const bw = x1 - x0;
+      const bh = y1 - y0;
+      if (bw < 12 || bh < 12) continue;
+
+      // Measure dominant per-row luminance (median) so smooth gradients produce ~0 residual
+      const rowMedians = new Float32Array(bh);
+      for (let ry = 0; ry < bh; ry++) {
+        const vals = [];
+        for (let rx = 0; rx < bw; rx += 2) {
+          vals.push(lumAt(x0 + rx, y0 + ry));
+        }
+        vals.sort((a, b) => a - b);
+        rowMedians[ry] = vals[Math.floor(vals.length * 0.5)] ?? 0;
+      }
+
+      // 8-connected high-contrast crisp glyph-like blobs (|lum - localRowMed| >= 58)
+      const visited = new Uint8Array(bw * bh);
+      const glyphComps = [];
+      let totalInk = 0;
+      for (let ry = 0; ry < bh; ry++) {
+        const baseL = rowMedians[ry];
+        for (let rx = 0; rx < bw; rx++) {
+          const bIdx = ry * bw + rx;
+          if (visited[bIdx] || Math.abs(lumAt(x0 + rx, y0 + ry) - baseL) < 58) continue;
+
+          const q = [[rx, ry]];
+          visited[bIdx] = 1;
+          let count = 0;
+          let minX = rx;
+          let maxX = rx;
+          let minY = ry;
+          let maxY = ry;
+
+          while (q.length > 0) {
+            const [cx, cy] = q.pop();
+            count++;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                const nx = cx + dx;
+                const ny = cy + dy;
+                if (nx < 0 || nx >= bw || ny < 0 || ny >= bh) continue;
+                const nIdx = ny * bw + nx;
+                if (!visited[nIdx] && Math.abs(lumAt(x0 + nx, y0 + ny) - rowMedians[ny]) >= 58) {
+                  visited[nIdx] = 1;
+                  q.push([nx, ny]);
+                }
+              }
+            }
+          }
+
+          const spanX = maxX - minX + 1;
+          const spanY = maxY - minY + 1;
+          if (
+            count >= 12 &&
+            count <= 2500 &&
+            spanX >= 3 &&
+            spanY >= 6 &&
+            spanX < bw * 0.85
+          ) {
+            glyphComps.push(count);
+            totalInk += count;
+          }
+        }
+      }
+
+      if (glyphComps.length >= 4 && totalInk >= Math.max(80, Math.round(bw * bh * 0.012))) {
+        errors.push(
+          `Dynamic field "${el.id}" placement [${pIdx}] appears to contain uncleaned printed text or stray ink glyphs inside \`ticket_blueprint.png\` (${glyphComps.length} high-contrast components). Provide clean artwork with empty dynamic regions.`
+        );
+      }
+    }
+  }
+}
+
+/**
  * Parses and strictly validates the refactored single-blueprint configuration (`details.json`)
  * together with its master PNG buffer (`ticket_blueprint.png`), both for live loads and immutable DB snapshots.
  */
@@ -491,6 +599,8 @@ export async function validateDetailsAndImageBuffer({
   detailsJson,
   imageFilename = TICKET_IMAGE_FILENAME,
   imagePath = null,
+  allowLegacyCleanup = false,
+  verifyCleanAreas = true,
 }) {
   const errors = [];
 
@@ -597,18 +707,26 @@ export async function validateDetailsAndImageBuffer({
   }
 
   let placeholderCleanup = {
-    enabled: true,
-    method: 'background-aware-local-cleanup',
-    failIfUnidentified: true,
+    enabled: false,
+    method: 'none',
+    failIfUnidentified: false,
   };
   if (parsed.placeholderCleanup !== undefined) {
     if (!isPlainObject(parsed.placeholderCleanup)) {
       errors.push('"placeholderCleanup" must be an object.');
     } else {
-      const enabled = parsed.placeholderCleanup.enabled !== false;
-      const method = String(parsed.placeholderCleanup.method ?? 'background-aware-local-cleanup').trim();
-      if (enabled && method !== 'background-aware-local-cleanup') {
+      const enabled = parsed.placeholderCleanup.enabled === true;
+      const method = enabled
+        ? String(parsed.placeholderCleanup.method ?? 'background-aware-local-cleanup').trim()
+        : String(parsed.placeholderCleanup.method ?? 'none').trim();
+      if (enabled && !allowLegacyCleanup) {
+        errors.push(
+          '"placeholderCleanup.enabled" must be false for clean two-file blueprints; clean placeholders directly in `ticket_blueprint.png` so no destructive runtime pixel patches run.'
+        );
+      } else if (enabled && method !== 'background-aware-local-cleanup') {
         errors.push('"placeholderCleanup.method" must be "background-aware-local-cleanup".');
+      } else if (!enabled && method !== 'none' && method !== '' && method !== 'background-aware-local-cleanup') {
+        errors.push('"placeholderCleanup.method" must be "none" when disabled.');
       }
       placeholderCleanup = {
         enabled,
@@ -728,6 +846,12 @@ export async function validateDetailsAndImageBuffer({
         .map((p, pIdx) => validateDynamicPlacement(p, placementDefaults, `${ctx}(${elId})[${pIdx}]`, errors))
         .filter(Boolean);
 
+      if (!allowLegacyCleanup && validatedPlacements.some((p) => Boolean(p.placeholderText))) {
+        errors.push(
+          `Dynamic element "${elId}" defines "placeholderText" inside a clean two-file blueprint. Clean placeholders out of \`ticket_blueprint.png\` and omit "placeholderText".`
+        );
+      }
+
       dynamicElements.push({
         id: elId,
         label,
@@ -761,6 +885,13 @@ export async function validateDetailsAndImageBuffer({
 
   if (errors.length > 0) {
     return { ok: false, errors };
+  }
+
+  if (verifyCleanAreas && !allowLegacyCleanup) {
+    await verifyCleanDynamicAreas(imageBuffer, dynamicElements, errors);
+    if (errors.length > 0) {
+      return { ok: false, errors };
+    }
   }
 
   const imageSha256 = crypto.createHash('sha256').update(imageBuffer).digest('hex');
@@ -808,6 +939,8 @@ export async function validateBlueprintSnapshot(snapshot) {
     imageBuffer: snapshot.imagePng,
     detailsJson: snapshot.detailsJson,
     imageFilename: TICKET_IMAGE_FILENAME,
+    allowLegacyCleanup: true,
+    verifyCleanAreas: false,
   });
 }
 
