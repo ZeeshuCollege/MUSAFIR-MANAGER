@@ -70,6 +70,7 @@ export function buildLotteryTicketPayload({
   ticketNumber,
   username,
   claimedAtMs = Date.now(),
+  ticketImageBuffer = null,
   ticketImagePath = DEFAULT_TRIAL_TICKET_PATH,
 }) {
   const safeUsername = escapeMarkdown(sanitizeSecretText(String(username ?? 'member')).trim().slice(0, 64));
@@ -80,10 +81,12 @@ export function buildLotteryTicketPayload({
     `Claimed: ${claimedLabel}`,
   ].join('\n');
 
-  const files =
-    ticketImagePath && fs.existsSync(ticketImagePath)
-      ? [new AttachmentBuilder(ticketImagePath, { name: 'lottery-ticket.png' })]
-      : [];
+  let files = [];
+  if (Buffer.isBuffer(ticketImageBuffer)) {
+    files = [new AttachmentBuilder(ticketImageBuffer, { name: 'lottery-ticket.png' })];
+  } else if (ticketImagePath && fs.existsSync(ticketImagePath)) {
+    files = [new AttachmentBuilder(ticketImagePath, { name: 'lottery-ticket.png' })];
+  }
 
   return {
     content,

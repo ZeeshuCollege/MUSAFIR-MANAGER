@@ -95,6 +95,7 @@ export function createLotteryConfirmHandler({
         guildId: pending.guildId,
         channelId: pending.channelId,
         hostId: pending.actorId,
+        blueprintId: pending.blueprintId ?? null,
       });
 
       if (!res.ok) {
@@ -113,12 +114,14 @@ export function createLotteryConfirmHandler({
         guildId: pending.guildId,
         channelId: pending.channelId,
         lotteryId: res.lottery.id,
+        blueprintId: res.lottery.blueprintId,
         hostId: pending.actorId,
       });
 
+      const bpNote = res.lottery.blueprintId ? `\nTicket Blueprint: **\`${res.lottery.blueprintId}\`**` : '';
       const startedEmbed = createUiEmbed({
         title: '🎟️ Lottery Started',
-        subtitle: `Ticket claims are now open! Members can use \`${pending.prefix}claim\` to receive their ticket.\nSet a new VC/Stage channel with \`${pending.prefix}vc set <#voice-or-stage>\` before running \`${pending.prefix}reminder\` or \`${pending.prefix}draw\`.`,
+        subtitle: `Ticket claims are now open! Members can use \`${pending.prefix}claim\` to receive their ticket.${bpNote}\nSet a new VC/Stage channel with \`${pending.prefix}vc set <#voice-or-stage>\` before running \`${pending.prefix}reminder\` or \`${pending.prefix}draw\`.`,
         footerLeft: 'Claims open',
         footerRight: BOT_BRAND,
         color: COLORS.ROSE_PURPLE,

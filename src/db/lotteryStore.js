@@ -33,6 +33,7 @@ function mapLotteryRow(row, ticketCount = 0, winnerCount = 0) {
     guildId: row.guild_id,
     channelId: row.channel_id,
     vcChannelId: row.vc_channel_id ?? null,
+    blueprintId: row.blueprint_id ?? null,
     hostId: row.host_id,
     status: row.status,
     startedAtMs: Number(row.started_at_ms),
@@ -76,8 +77,11 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
     SELECT * FROM guild_lotteries WHERE guild_id = ? ORDER BY started_at_ms DESC LIMIT 1
   `);
   const insertLotteryStmt = db.prepare(`
-    INSERT INTO guild_lotteries (id, guild_id, channel_id, vc_channel_id, host_id, status, started_at_ms, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)
+    INSERT INTO guild_lotteries (id, guild_id, channel_id, vc_channel_id, blueprint_id, host_id, status, started_at_ms, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
+  `);
+  const updateLotteryBlueprintStmt = db.prepare(`
+    UPDATE guild_lotteries SET blueprint_id = ?, updated_at = ? WHERE id = ? AND guild_id = ?
   `);
   const getVcSettingStmt = db.prepare(`SELECT vc_channel_id FROM guild_lottery_settings WHERE guild_id = ?`);
   const upsertVcSettingStmt = db.prepare(`
@@ -170,10 +174,11 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
       return mapLotteryRow(row, countTicketsStmt.get(row.id).cnt, countWinnersStmt.get(row.id).cnt);
     },
 
-    startLottery({ guildId, channelId, hostId }) {
+    startLottery({ guildId, channelId, hostId, blueprintId = null }) {
       const gId = assertSnowflake(guildId, 'guildId');
       const cId = assertSnowflake(channelId, 'channelId');
       const hId = assertSnowflake(hostId, 'hostId');
+      const safeBlueprintId = blueprintId ? String(blueprintId).trim() : null;
       const nowMs = nowFn();
       const isoNow = new Date(nowMs).toISOString();
       const lotteryId = crypto.randomUUID();
@@ -183,11 +188,40 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
           return { ok: false, reason: 'already_active' };
         }
         // Every new lottery begins with no inherited VC requirement
-        insertLotteryStmt.run(lotteryId, gId, cId, null, hId, nowMs, isoNow, isoNow);
+        insertLotteryStmt.run(lotteryId, gId, cId, null, safeBlueprintId, hId, nowMs, isoNow, isoNow);
         deleteVcSettingStmt.run(gId);
         const created = getActiveStmt.get(gId);
         return { ok: true, lottery: mapLotteryRow(created, 0, 0) };
       });
+    },
+
+    setBlueprintId({ guildId, blueprintId }) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const safeBlueprintId = blueprintId ? String(blueprintId).trim() : null;
+      const isoNow = new Date(nowFn()).toISOString();
+
+      return runInTransaction(() => {
+        const target = getActiveStmt.get(gId) ?? getLatestStmt.get(gId);
+        if (!target) {
+          return { ok: false, reason: 'no_lottery' };
+        }
+        updateLotteryBlueprintStmt.run(safeBlueprintId, isoNow, target.id, gId);
+        return { ok: true, guildId: gId, lotteryId: target.id, blueprintId: safeBlueprintId };
+      });
+    },
+
+    getUserTicket({ guildId, userId }) {
+      const gId = assertSnowflake(guildId, 'guildId');
+      const uId = assertSnowflake(userId, 'userId');
+      const lottery = getActiveStmt.get(gId) ?? getLatestStmt.get(gId);
+      if (!lottery) return { ok: false, reason: 'no_lottery' };
+      const ticket = getTicketByUserStmt.get(lottery.id, uId);
+      if (!ticket) return { ok: false, reason: 'no_ticket' };
+      return {
+        ok: true,
+        lottery: mapLotteryRow(lottery, countTicketsStmt.get(lottery.id).cnt, countWinnersStmt.get(lottery.id).cnt),
+        ticket: mapTicketRow(ticket),
+      };
     },
 
     setRequiredVcChannel({ guildId, channelId, actorId }) {

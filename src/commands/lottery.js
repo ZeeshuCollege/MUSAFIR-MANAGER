@@ -7,9 +7,10 @@ import {
   buildLotteryDrawPayload,
   buildLotteryListPayload,
   buildLotteryRerollPayload,
-  buildLotteryTicketPayload,
 } from '../ui/lotteryView.js';
 import { MAX_LOTTERY_POSITION } from '../db/lotteryStore.js';
+import { createBlueprintRegistry } from '../services/ticketBlueprintRegistry.js';
+import { buildRenderedTicketDelivery, extractTicketUserProfile } from '../services/ticketDelivery.js';
 import { sanitizeSecretText } from '../utils/logger.js';
 import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
 
@@ -64,6 +65,8 @@ async function resolveWinnerContext(guild, userId, requiredVcChannelId) {
 export function createLotteryCommands({
   lotteryStore,
   pendingConfirms = new Map(),
+  blueprintRegistry = createBlueprintRegistry(),
+  renderOptions = {},
   logger = null,
   nowFn = () => Date.now(),
 }) {
@@ -72,13 +75,13 @@ export function createLotteryCommands({
     return {
       name: action,
       aliases: [],
-      description: isStart ? 'Ask confirmation to start a new lottery' : 'Ask confirmation to end the active lottery',
+      description: isStart ? 'Ask confirmation to start a new lottery: start [blueprint-id]' : 'Ask confirmation to end the active lottery',
       guildOnly: true,
       godOnly: false,
       anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
       cooldownMs: 3000,
 
-      async execute({ message, prefix }) {
+      async execute({ message, args, prefix }) {
         const active = lotteryStore.getActiveLottery(message.guildId);
         if (isStart && active) {
           await message.reply(
@@ -97,6 +100,23 @@ export function createLotteryCommands({
           return;
         }
 
+        let blueprintId = null;
+        if (isStart && args[0]) {
+          const requestedId = String(args[0]).trim();
+          const val = await blueprintRegistry.validateBlueprint(requestedId);
+          if (!val.ok) {
+            await message.reply(
+              buildErrorEmbed(
+                `Blueprint Invalid: ${requestedId.slice(0, 64)}`,
+                val.errors.slice(0, 6).map((e) => `• ${e}`).join('\n'),
+                prefix
+              )
+            );
+            return;
+          }
+          blueprintId = val.blueprint.id;
+        }
+
         const nowMs = nowFn();
         prunePendingConfirms(pendingConfirms, nowMs);
         const confirmId = crypto.randomUUID();
@@ -105,6 +125,7 @@ export function createLotteryCommands({
           guildId: message.guildId,
           channelId: message.channel?.id ?? message.channelId,
           actorId: message.author.id,
+          blueprintId,
           prefix,
           expiresAtMs: nowMs + CONFIRM_TTL_MS,
         });
@@ -166,13 +187,42 @@ export function createLotteryCommands({
       }
 
       const { lottery, ticket } = claimRes;
-      const ticketOwnerName =
-        message.member?.displayName ?? message.author?.globalName ?? message.author?.username ?? message.author.id;
-      const ticketPayload = buildLotteryTicketPayload({
+      const userProfile = extractTicketUserProfile({ author: message.author, member: message.member });
+      const deliveryRes = await buildRenderedTicketDelivery({
+        blueprintId: lottery.blueprintId,
+        blueprintRegistry,
+        user: userProfile,
         ticketNumber: ticket.ticketNumber,
-        username: ticketOwnerName,
         claimedAtMs: ticket.claimedAtMs,
+        renderOptions,
       });
+
+      if (!deliveryRes.ok) {
+        if (!claimRes.alreadyClaimed) {
+          lotteryStore.rollbackPendingTicket({ lotteryId: lottery.id, userId: message.author.id });
+        }
+        logger?.error({
+          event: 'lottery_blueprint_render_blocked',
+          correlationId,
+          guildId: message.guildId,
+          lotteryId: lottery.id,
+          blueprintId: deliveryRes.blueprintId,
+          errors: deliveryRes.errors,
+        });
+        await message.reply(
+          buildErrorEmbed(
+            'Ticket Blueprint Error',
+            `Configured ticket blueprint \`${deliveryRes.blueprintId}\` failed validation and cannot fall back automatically:\n${deliveryRes.errors
+              .slice(0, 5)
+              .map((e) => `• ${e}`)
+              .join('\n')}`,
+            prefix
+          )
+        );
+        return;
+      }
+
+      const ticketPayload = deliveryRes.payload;
 
       let deliveredVia = null;
       let threadId = null;
