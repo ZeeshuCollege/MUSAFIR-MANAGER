@@ -62,25 +62,22 @@ MUSAFIR EVENT MANAGER is a prefix-driven Discord Event & Community Management bo
 
 | Command | Scope & Authz | Cooldown | Behavior | Source |
 |---|---|---|---|---|
-| `,start [blueprint-id]` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `3s` | Validates optional blueprint ID (defaults to `strangerz-raffle-v1` when present, auto-populating live guild title, IST date/time, and host name), asks single-use actor-bound `Yes`/`No` confirmation, starts active lottery (`<= 1` active per guild), and **clears any prior VC requirement** | [lottery.js](src/commands/lottery.js), [lotteryConfirmHandler.js](src/interactions/lotteryConfirmHandler.js) |
+| `,start` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `3s` | Validates `assets/ticket-blueprint/ticket_blueprint.png` + `details.json` (`schemaVersion: 2`, dimensions, `0..100%` bounds, event fields, `BAKED` non-overlap), asks single-use actor-bound `Yes`/`No` confirmation, atomically captures immutable PNG BLOB + `details.json` + SHA-256 hashes in `guild_lottery_ticket_blueprints`, starts active lottery (`<= 1` active per guild), and **clears any prior VC requirement** | [lottery.js](src/commands/lottery.js), [lotteryConfirmHandler.js](src/interactions/lotteryConfirmHandler.js) |
 | `,vc set <#voice-or-stage\|id>` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `2s` | Verifies target channel is a Voice or Stage channel inside the guild and binds it to the current lottery; rejects if no lottery exists yet | [vc.js](src/commands/vc.js), [lotteryStore.js](src/db/lotteryStore.js) |
-| `,claim` | Guild-only, All users | `3s` | Allocates unique sequential ticket `#` atomically (`BEGIN IMMEDIATE`), preserves original number on duplicate/re-delivery, renders personalized PNG ticket from assigned blueprint, delivers via **DM** or falls back to a strictly private **`PrivateThread` (`invitable: false`)**, reacts `✅`, and rolls back ticket row if both fail | [lottery.js](src/commands/lottery.js), [ticketDelivery.js](src/services/ticketDelivery.js) |
+| `,claim` | Guild-only, All users | `3s` | Allocates unique sequential ticket `#` atomically (`BEGIN IMMEDIATE`), retrieves the lottery's immutable SQLite blueprint snapshot (or historical pre-migration legacy blueprint only if exact legacy asset exists; zero generic fallback), renders personalized PNG ticket, delivers via **DM** or **`PrivateThread` (`invitable: false`)**, reacts `✅`, and rolls back ticket row if both fail | [lottery.js](src/commands/lottery.js), [ticketDelivery.js](src/services/ticketDelivery.js) |
 | `,reminder` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `5s` | **Blocked until `,vc set` is configured**; asks `Yes`/`No` confirmation first, then sends paced DM reminders (`100ms` spacing, max `500` recipients) with VC/Stage mention & `Join Stage / VC` button, reporting `Delivered` vs `Closed / Failed DMs` | [lottery.js](src/commands/lottery.js), [lotteryConfirmHandler.js](src/interactions/lotteryConfirmHandler.js) |
 | `,draw <position>` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `2s` | **Blocked until `,vc set` is configured**; picks 1 unique unclaimed-win ticket using `crypto.randomInt`, evaluates live voice presence against the configured VC/Stage (`is in <#ch>` vs `is not in VC / Stage`), and renders winner embed + avatar thumbnail | [lottery.js](src/commands/lottery.js), [lotteryView.js](src/ui/lotteryView.js) |
 | `,reroll <position>` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `2s` | **Blocked until `,vc set` is configured**; replaces an already-drawn position with an eligible remaining ticket holder via `crypto.randomInt`, showing previous & new winner + VC status | [lottery.js](src/commands/lottery.js) |
 | `,list` | Guild-only, All users | `3s` | Lists all drawn winners ordered by position (`1st Place`, etc.) with Secondary pagination buttons (`lot-list` namespace) | [lottery.js](src/commands/lottery.js), [paginationHandler.js](src/interactions/paginationHandler.js) |
 | `,end` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `3s` | Asks actor/perm-bound `Yes`/`No` confirmation, then transitions active lottery to `'ended'`, closing further `,claim` entries while preserving draws/list | [lottery.js](src/commands/lottery.js), [lotteryConfirmHandler.js](src/interactions/lotteryConfirmHandler.js) |
 
-#### Manual Ticket Blueprint Management (`blueprint`, alias `bp`)
+#### Two-File Ticket Blueprint Management (`blueprint`, alias `bp`)
 
 | Command | Scope & Authz | Cooldown | Behavior | Source |
 |---|---|---|---|---|
-| `,bp list` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `3s` | Scans `assets/ticket-blueprints/` folders, validates every blueprint (`id`, pixels, schema, bounds), reports `✅ <id> (WxH)` or `❌ <id> — error` | [blueprint.js](src/commands/blueprint.js) |
-| `,bp validate <id>` | Same | `3s` | Runs full validation (`blueprint.json`, image dimensions via Sharp, `textElements` / `dynamicFields`, `BAKED` non-overlap) and reports field summary or errors | [blueprint.js](src/commands/blueprint.js), [ticketBlueprintRegistry.js](src/services/ticketBlueprintRegistry.js) |
-| `,bp preview <id> [@user]` | Same | `3s` | Renders a live PNG preview (`#103`) using target or invoking user's username/avatar + active or sample event metadata without altering source artwork | [blueprint.js](src/commands/blueprint.js), [ticketRenderer.js](src/services/ticketRenderer.js) |
-| `,bp set <id>` | Same | `3s` | Validates `<id>` strictly (zero silent fallback) and assigns it to the active/latest lottery | [blueprint.js](src/commands/blueprint.js) |
-| `,bp event <title> \| <date> \| <time> \| [host]` | Same | `3s` | Sets/overrides per-event metadata (`event_meta_json`) stored in SQLite for the active/latest lottery | [blueprint.js](src/commands/blueprint.js), [lotteryStore.js](src/db/lotteryStore.js) |
-| `,bp reissue <@user\|id>` | Same | `3s` | Regenerates a registered member's ticket using the active blueprint while **preserving their exact original ticket number & claim timestamp**, delivering via DM or channel fallback | [blueprint.js](src/commands/blueprint.js) |
+| `,bp validate` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `3s` | Validates `assets/ticket-blueprint/ticket_blueprint.png` and `details.json` (PNG metadata, `schemaVersion: 2`, `0..100%` bounds, event config, `BAKED` non-overlap, placeholder identification) | [blueprint.js](src/commands/blueprint.js), [ticketBlueprintRegistry.js](src/services/ticketBlueprintRegistry.js) |
+| `,bp preview [@user]` | Same | `3s` | Renders a live PNG preview (`#103`) from `assets/ticket-blueprint/` using target or invoking user's username/avatar + manual `details.json` event config | [blueprint.js](src/commands/blueprint.js), [ticketRenderer.js](src/services/ticketRenderer.js) |
+| `,bp reissue @user` | Same | `3s` | Regenerates a participant's ticket strictly from the immutable snapshot belonging to their lottery while **preserving original ticket number & claim timestamp** (DM or channel attachment) | [blueprint.js](src/commands/blueprint.js), [ticketDelivery.js](src/services/ticketDelivery.js) |
 
 ---
 
@@ -115,8 +112,8 @@ flowchart LR
   end
 
   subgraph Storage["Persistence & Assets"]
-    DB["SQLite (node:sqlite WAL, STRICT)\nstatsStore, vcStore, giveawayStore, lotteryStore"]
-    BP["assets/ticket-blueprints/\nbackground.png + blueprint.json"]
+    DB["SQLite (node:sqlite WAL, STRICT)\nstatsStore, vcStore, giveawayStore,\nlotteryStore + immutable blueprint snapshots"]
+    BP["assets/ticket-blueprint/\nticket_blueprint.png + details.json"]
   end
 
   IDX --> CFG --> LOG
@@ -136,13 +133,13 @@ flowchart LR
 ```mermaid
 stateDiagram-v2
   [*] --> NoLottery
-  NoLottery --> Active: ",start [bp] -> Yes\n(vc_channel_id = NULL, default eventMeta)"
-  Active --> Active: ",claim (DM / PrivateThread + PNG)\n,vc set <#channel>\n,bp set <id> / ,bp event ..."
+  NoLottery --> Active: ",start -> Yes\n(Captures PNG + details.json snapshot,\nresets vc_channel_id = NULL)"
+  Active --> Active: ",claim (DM / PrivateThread + Snapshot PNG)\n,vc set <#channel>\n,bp validate / ,bp preview"
   Active --> Active: ",reminder -> Yes\n[Requires vc_channel_id != NULL]"
   Active --> Ended: ",end -> Yes"
   Active --> Active: ",draw <pos> / ,reroll <pos>\n[Requires vc_channel_id != NULL]"
   Ended --> Ended: ",vc set / ,draw / ,reroll / ,list / ,bp reissue"
-  Ended --> Active: ",start [bp] -> Yes\n(New lottery resets vc_channel_id = NULL)"
+  Ended --> Active: ",start -> Yes\n(Captures new snapshot, resets vc_channel_id = NULL)"
 ```
 
 ### 2.3 Gateway Intents & Partials
@@ -159,7 +156,7 @@ Configured in [src/bot.js](src/bot.js):
 Opened in [src/db/database.js](src/db/database.js) using Node's built-in synchronous C++ binding `node:sqlite` (`DatabaseSync`) — zero third-party SQLite CJS addons.
 
 - **Pragmas:** `foreign_keys = ON`, `busy_timeout = 5000`, `journal_mode = WAL`, `synchronous = NORMAL` (for file-backed DBs).
-- **Schema Safety:** All 11 tables use SQLite **`STRICT`** typing with `CHECK` constraints, `UNIQUE` indexes, partial unique indexes (`WHERE status = 'active'`), `ON DELETE CASCADE`, and idempotent column migrations via `ensureColumns()`.
+- **Schema Safety:** All 12 tables use SQLite **`STRICT`** typing with `CHECK` constraints, `UNIQUE` indexes, partial unique indexes (`WHERE status = 'active'`), `ON DELETE CASCADE`, and idempotent column migrations via `ensureColumns()`.
 - **Concurrency:** All multi-step state mutations (`recordMessage`, VC transitions, `createGiveaway`/`finalizeGiveaway`/`rerollGiveaway`, `startLottery`/`claimTicket`/`drawPosition`/`rerollPosition`) execute inside explicit `BEGIN IMMEDIATE` ... `COMMIT` / `ROLLBACK` transactions so parallel Discord events never interleave reads and writes.
 
 ### Table Inventory
@@ -173,7 +170,8 @@ Opened in [src/db/database.js](src/db/database.js) using Node's built-in synchro
 | `guild_vc_active_sessions` | `PK (guild_id, user_id)` | Live voice state segments; flushed on queries & shutdown, cleared on startup `reconcileReadyGuilds()` so downtime never accrues fake VC hours |
 | `guild_giveaways` | `PK (id)`, `UNIQUE (guild_id, message_id)` | Persistent giveaways (`active`/`ended`, JSON winner list, `ends_at_ms`, guild CDN `banner_url`, `reroll_count`) |
 | `guild_giveaway_entries` | `PK (giveaway_id, user_id)`, `FK CASCADE` | Enforces max 1 reaction entry per user per giveaway |
-| `guild_lotteries` | `PK (id)`, partial `UNIQUE(guild_id) WHERE status='active'` | Tracks lottery lifecycle, host, `vc_channel_id`, `blueprint_id`, and `event_meta_json` |
+| `guild_lotteries` | `PK (id)`, partial `UNIQUE(guild_id) WHERE status='active'` | Tracks lottery lifecycle, host, `vc_channel_id`, and legacy pre-migration compatibility columns |
+| `guild_lottery_ticket_blueprints` | `PK / FK (lottery_id)` | Immutable per-lottery snapshot (`image_png` BLOB, exact `details_json`, `image_sha256`, `details_sha256`, `created_at_ms`) captured atomically at `,start` |
 | `guild_lottery_settings` | `PK (guild_id)` | Legacy/current guild VC setting cleared automatically on every new `startLottery()` |
 | `guild_lottery_tickets` | `PK (lottery_id, user_id)`, `UNIQUE(lottery_id, ticket_number)` | Per-lottery sequential atomic ticket numbering + DM/`PrivateThread` delivery tracking |
 | `guild_lottery_winners` | `PK (lottery_id, position)`, `UNIQUE(lottery_id, user_id)` | Guarantees 1 unique winning user per position and no duplicate wins across positions |
@@ -184,28 +182,31 @@ Opened in [src/db/database.js](src/db/database.js) using Node's built-in synchro
 
 ```mermaid
 flowchart TD
-  Start[",claim or ,bp preview <id>"] --> Val["ticketBlueprintRegistry.validateBlueprint(id)\n- BLUEPRINT_ID_RE & realpathSync root containment\n- Image dimensions match PNG header via Sharp\n- Validate textElements classifications / schemaVersion: 1\n- Verify zero overlap over BAKED zones"]
-  Val -- Invalid / Missing --> Fail["Fail Closed\nRollback pending ticket; ZERO silent fallback"]
-  Val -- Valid --> Meta{"Check validation\n.requiredEventSources"}
-  Meta -- Missing --> Fail
-  Meta -- Complete --> Clean{"placeholderCleanup.method ==\n'background-aware-local-cleanup'?"}
-  Clean -- Yes --> Inpaint["SHA-256 Cache Hit? -> Else 8-connected ink scan\nReject frame borders, labels ('TICKET NO.', '|'), & sparkles\nRescue '_' descenders; onion-peel textured parchment restore"]
-  Clean -- No --> Avatar
-  Inpaint --> Avatar["Fetch Discord CDN Avatar\nHTTPS cdn.discordapp.com only, redirect: error, <= 4MB\nCover/contain resize + circle/rounded/square SVG mask"]
-  Avatar --> SVG["Build SVG Overlays\nshrink-to-fit Sharp raster trim check\nRotation support (e.g. 270° hostName), XML entity escaping,\nper-box <clipPath> overflow guard"]
-  SVG --> Comp["Sharp .composite([avatarLayers, svgBuffer])\nOriginal background aspect ratio & file on disk UNTOUCHED"]
+  Start[",start / ,bp validate / ,bp preview"] --> Val["ticketBlueprintRegistry.loadAndValidate()\n- Read ONLY assets/ticket-blueprint/ticket_blueprint.png + details.json\n- Verify realpathSync containment, JSON size, zero forbidden keys\n- Sharp verify PNG dimensions & 0..100% coordinateSystem\n- Validate event config, avatar, dynamic sources, zero BAKED overlap"]
+  Val -- Invalid / Missing --> Fail["Fail Closed\nReject cleanly; ZERO generic or cross-blueprint fallback"]
+  Val -- Valid --> Snap["On ,start -> Yes:\nPersist PNG BLOB + details.json + SHA-256 hashes\ninto guild_lottery_ticket_blueprints"]
+  Snap --> Claim[",claim or ,bp reissue @user"]
+  Claim --> CheckSnap{"Has SQLite snapshot?\nVerify SHA-256 + schema"}
+  CheckSnap -- Yes --> Inpaint["background-aware-local-cleanup\nFail closed if placeholder unidentified;\nonion-peel parchment restore"]
+  CheckSnap -- No --> Legacy{"Pre-migration legacy blueprintId?"}
+  Legacy -- Yes & Present --> Inpaint
+  Legacy -- Missing / None --> Fail
+  Inpaint --> Avatar["Fetch Discord CDN Avatar\nHTTPS cdn.discordapp.com only, redirect: error, <= 4MB\nCover/contain resize + circle/rounded/square mask + optional border"]
+  Avatar --> SVG["Build SVG Overlays\nshrink-to-fit / clip, rotation, letterSpacing, baseline,\nXML entity escaping, hard <clipPath> guard"]
+  SVG --> Comp["Sharp .composite([avatarLayers, svgBuffer])\nOriginal PNG dimensions & source file on disk UNTOUCHED"]
   Comp --> Out["Lossless PNG Buffer -> Discord DM / PrivateThread"]
 ```
 
-### Supported Blueprint Schemas
+### Refactored Two-File Architecture & Snapshot Model
 
-1. **`textElements` Classified Inventory Format (`0–100%` normalized percentages):**
-   - Explicitly classifies every text box as `BAKED` (never drawn over; overlaps rejected), `USER_DYNAMIC`, `EVENT_DYNAMIC`, or `MANUAL_DYNAMIC`.
-   - Supports repeated placements (`placements: [...]`) and hard `<clipPath>` box clipping.
-2. **`schemaVersion: 1` Event Blueprint Format (`0–1` normalized fractions, e.g., `strangerz-raffle-v1`):**
-   - Declares `canvas`, `staticText`, `dynamicFields` (`hostName`, `eventTitle`, `eventDate`, `eventTime`, `userAvatar`, `username`, `ticketNumber`, `claimDate`), `placeholderCleanup`, and `validation.requiredEventSources`.
-   - Registered by `blueprintId` (`strangerz-raffle-v1` inside `assets/ticket-blueprints/strangerz-raffle/`).
-   - Configured as `DEFAULT_LOTTERY_BLUEPRINT_ID` on `,start`, while keeping custom blueprints independently selectable via `,start <id>` or `,bp set <id>`.
+1. **Single Manually Maintained Configuration (`assets/ticket-blueprint/`):**
+   - `ticket_blueprint.png`: Original ticket PNG artwork (never regenerated, stretched, or overwritten).
+   - `details.json` (`schemaVersion: 2`, strictly **`0..100` normalized percentages** from top-left): Declares `image`, `event` (`title`, `subtitle`, `hostName`, `date`, `time`, `inviteLink`, `prizePool`, `quote`, `description`, `customFields`), `avatar` (`shape`, `crop`, optional `border`), `placeholderCleanup`, and classified `textElements[]` (`BAKED`, `EVENT_DYNAMIC`, `USER_DYNAMIC`, `MANUAL_DYNAMIC`) including repeated `placements`.
+   - Discord guild name / current clock fallbacks are **disabled** for `schemaVersion: 2`: every `EVENT_DYNAMIC` value comes strictly from `details.json`'s `event` section.
+2. **Immutable Archival Snapshots (`guild_lottery_ticket_blueprints`):**
+   - Inserted inside the same `BEGIN IMMEDIATE` transaction as `guild_lotteries` upon confirming `,start`.
+   - Replacing `ticket_blueprint.png` and `details.json` while a lottery is active or ended never alters existing lotteries' claims or reissues; new lotteries capture the newly updated files.
+   - Pre-migration historical lotteries lacking a snapshot row use their recorded legacy blueprint ONLY when the exact legacy file still exists (`assets/ticket-blueprints/`), never substituting the new global ticket.
 
 ---
 
@@ -234,9 +235,9 @@ flowchart TD
 1. **No In-Process Log Rotation:** `logs/bot.log` is append-only (`fs.createWriteStream(..., { flags: 'a' })`). Under sustained high-traffic production workloads, configure external log rotation (`logrotate` / container driver).
 2. **Discord CDN Availability & Closed DMs During Mass Reminders:** `reminder` skips members with closed DMs cleanly (reporting `Closed / Failed DMs` without creating `500` fallback threads), and avatar fetches timeout after `5s` falling back to an initial monogram inside the portrait slot.
 3. **Host Fonts & Sharp Native Binaries:** SVG text rendering (`serif`, `sans-serif`, `cursive`) depends on host OS Pango/Fontconfig fonts (`Arial` / system fallback fonts on Windows vs Linux if deployed to a container — install `fontconfig` + serif/sans/cursive fonts in production Dockerfiles and verify with `,bp preview`).
-4. **Uninstalled External Security CLIs:** Host shell lacks `semgrep`, `gitleaks`, `trufflehog`, `trivy`, `osv-scanner`, `docker`, and `decepticon` CLI binaries; current assurance comes from `npm test` (`48/48` passing across `18` test files), `npm audit --omit=dev` (`0` vulnerabilities), PowerShell `Select-String` SAST/secret sweeps, live Gateway startup smoke checks, and manual security review.
+4. **Uninstalled External Security CLIs:** Host shell lacks `semgrep`, `gitleaks`, `trufflehog`, `trivy`, `osv-scanner`, `docker`, and `decepticon` CLI binaries; current assurance comes from `npm test` (`49/49` passing across `18` test files), `npm audit --omit=dev` (`0` vulnerabilities), PowerShell `Select-String` SAST/secret sweeps, live Gateway startup smoke checks, and manual security review.
 
-### 5.3 Test Suite Coverage Inventory (18 Test Suites / 48 Passing Cases)
+### 5.3 Test Suite Coverage Inventory (18 Test Suites / 49 Passing Cases)
 
 | Test File | What It Verifies |
 |---|---|
@@ -249,24 +250,23 @@ flowchart TD
 | [tests/vcStore.test.js](tests/vcStore.test.js) / [tests/vcCommands.test.js](tests/vcCommands.test.js) | Active VC segment splitting across `18:30Z` IST midnight, mute/deaf/AFK breakdowns, crash orphan discard, `,vc`, `,lb vc`, `,lb dvc`, SQLite legacy column migration |
 | [tests/giveaway.test.js](tests/giveaway.test.js) | Linear duration parsing `[1s..30d]`, duplicate `🎁` defense, CSPRNG finalization & `greroll` reply verification, restart persistence |
 | [tests/lottery.test.js](tests/lottery.test.js) | Single active lottery constraint, `start`/`end`/`reminder` confirm replay/hijack checks, `vc set` Voice/Stage enforcement, blocked `reminder`/`draw` before `vc set`, VC reset across new lotteries, DM + `PrivateThread` fallback + rollback |
-| [tests/ticketBlueprint.test.js](tests/ticketBlueprint.test.js) | Classified `textElements` validation, `BAKED` non-overlap check, SVG `<clipPath>`, SSRF & traversal rejection, `,bp list/validate/preview/set/reissue` |
-| [tests/strangerzRaffleBlueprint.test.js](tests/strangerzRaffleBlueprint.test.js) | `strangerz-raffle-v1` discovery (`2172×724`), parchment cleanup & static-art pixel preservation, default `,start` selection + `,bp event` overrides |
+| [tests/ticketBlueprint.test.js](tests/ticketBlueprint.test.js) | Two-file loader validation, error classes, `BAKED` overlap & fail-closed cleanup, snapshot DB persistence across restarts, active/old file replacement isolation, reissue preservation, legacy compatibility |
+| [tests/strangerzRaffleBlueprint.test.js](tests/strangerzRaffleBlueprint.test.js) | Live `assets/ticket-blueprint/ticket_blueprint.png` + `details.json` validation (`2172×724`, `schemaVersion: 2`), seamless cleanup of all 7 placeholders, bare `,start` snapshot capture without server/clock fallback |
 | [tests/istTime.test.js](tests/istTime.test.js), [tests/logger.test.js](tests/logger.test.js), [tests/pagination.test.js](tests/pagination.test.js), [tests/ping.test.js](tests/ping.test.js), [tests/ui.test.js](tests/ui.test.js) | IST boundary math, secret/CRLF log scrubbing, Secondary pagination ownership, cold-start `Syncing` ping, Rose Purple theme & safe mentions |
 
 ---
 
 ## 6. Complete Unabridged Source Code
 
-Below is the exact verbatim source code of every configuration, blueprint definition, and `src/` module in the repository (`package.json`, `.env.example`, `.gitignore`, `assets/ticket-blueprints/README.md`, `assets/ticket-blueprints/strangerz-raffle/blueprint.json`, and all `38` files under `src/`).
+Below is the exact verbatim source code of every configuration, blueprint definition, and `src/` module in the repository (`package.json`, `.env.example`, `.gitignore`, `assets/ticket-blueprint/README.md`, `assets/ticket-blueprint/details.json`, `assets/ticket-blueprints/README.md`, and all `38` files under `src/`).
 
+### File Index (44 Files)
 
-### File Index (43 Files)
-
-- **6.1 Configuration, Manifest & Ticket Blueprint Assets**: `package.json`, `.env.example`, `.gitignore`, `assets/ticket-blueprints/README.md`, `assets/ticket-blueprints/strangerz-raffle/blueprint.json`
+- **6.1 Configuration, Manifest & Ticket Blueprint Assets**: `package.json`, `.env.example`, `.gitignore`, `assets/ticket-blueprint/README.md`, `assets/ticket-blueprint/details.json`, `assets/ticket-blueprints/README.md`
 - **6.2 Entry Point, Environment & Bot Lifecycle**: `src/index.js`, `src/bot.js`, `src/config/env.js`
 - **6.3 Core Prefix Command Engine**: `src/core/parser.js`, `src/core/commandRegistry.js`, `src/core/dispatcher.js`
 - **6.4 SQLite Database & Transactional Stores**: `src/db/database.js`, `src/db/statsStore.js`, `src/db/vcStore.js`, `src/db/giveawayStore.js`, `src/db/lotteryStore.js`
-- **6.5 Ticket Blueprint Registry, Sharp/SVG Renderer, Delivery & Scheduler Services**: `src/services/ticketBlueprintRegistry.js`, `src/services/ticketRenderer.js`, `src/services/ticketDelivery.js`, `src/services/giveawayScheduler.js`
+- **6.5 Ticket Blueprint Loader, Sharp/SVG Renderer, Delivery & Scheduler Services**: `src/services/ticketBlueprintRegistry.js`, `src/services/ticketRenderer.js`, `src/services/ticketDelivery.js`, `src/services/giveawayScheduler.js`
 - **6.6 Gateway Events & Button Interaction Handlers**: `src/events/giveawayReactionHandler.js`, `src/interactions/lotteryConfirmHandler.js`, `src/interactions/paginationHandler.js`
 - **6.7 Discord UI Theme & Embed Builders**: `src/ui/theme.js`, `src/ui/embedBuilder.js`, `src/ui/leaderboardView.js`, `src/ui/giveawayView.js`, `src/ui/lotteryView.js`
 - **6.8 Prefix Commands**: `src/commands/index.js`, `src/commands/ping.js`, `src/commands/m.js`, `src/commands/vc.js`, `src/commands/lb.js`, `src/commands/channelLock.js`, `src/commands/giveaway.js`, `src/commands/lottery.js`, `src/commands/blueprint.js`
@@ -372,216 +372,421 @@ Desktop.ini
 *.swp
 ```
 
-#### `assets/ticket-blueprints/README.md`
+#### `assets/ticket-blueprint/README.md`
 
 ````markdown
-# MUSAFIR MANAGER — Manual Ticket Blueprints
+# MUSAFIR MANAGER — Two-File Ticket Blueprint System
 
-Place each event's ChatGPT-generated artwork and configuration in its own subfolder:
+MUSAFIR MANAGER uses a simplified, single-blueprint setup consisting of **exactly two manually maintained files**:
 
 ```text
-assets/ticket-blueprints/
-  birthday-racing/
-    background.png     # Original artwork (never modified, overwritten, or stretched)
-    blueprint.json     # Explicit per-image text inventory + normalized % box layout
+assets/ticket-blueprint/
+  ticket_blueprint.png   # Original ChatGPT ticket artwork (never overwritten, stretched, or redesigned)
+  details.json           # Complete versioned configuration (schemaVersion: 2, 0..100% coordinates)
 ```
 
-## Per-Image `blueprint.json` Specification
+For every new event, simply replace `ticket_blueprint.png` and update `details.json`.
 
-All coordinates (`x`, `y`, `width`, `height`) use **normalized percentages (`0`–`100`)** relative to `dimensions.width` and `dimensions.height` (verified to match the actual pixels of `background.png`).
+---
 
-### 1. Required Root Properties
-- **`id`**: Must match the folder name (`[a-z0-9][a-z0-9_-]*`).
-- **`imageFilename`** *(or `image`)*: Safe filename inside the blueprint folder (e.g. `"background.png"`).
-- **`dimensions`**: `{ "width": 1536, "height": 1024 }`.
-- **`avatar`**: Object or array of objects with `x`, `y`, `width`, `height` (`%`), `shape` (`"circle" | "square" | "rounded"`), optional `borderRadiusPct` (`0–50`), and `crop: { "fit": "cover" | "contain", "position": "centre" | "top" | "bottom" | "left" | "right" | "attention" | "entropy" }`.
-- **`textElements`**: Required array declaring **every visible text element** in the image.
+## Complete `details.json` Schema (`schemaVersion: 2`)
 
-### 2. Text Element Inventory & Classification (`textElements[]`)
-Every entry MUST declare `id`, `label`, `classification`, and bounding box (`x`, `y`, `width`, `height` in `%`):
-
-1. **`BAKED`** — Static artwork/text painted inside `background.png`.
-   - Never drawn over or modified by the renderer.
-   - Any dynamic overlay or avatar intersecting a `BAKED` box is rejected during validation.
-2. **`USER_DYNAMIC`** — Retrieved from Discord user or ticket records (`source`: `"username" | "displayName" | "userId" | "ticketNumber" | "claimDate"`).
-3. **`EVENT_DYNAMIC`** — Retrieved from the live event/lottery record (`source`: `"eventId" | "lotteryId" | "guildName" | "vcChannel" | "hostName" | "blueprintId"`).
-4. **`MANUAL_DYNAMIC`** — Custom admin-written text (`text`: `"NON-TRANSFERABLE PASS"`).
-
-### 3. Editable Typography & Repeated Placements
-Every `USER_DYNAMIC`, `EVENT_DYNAMIC`, and `MANUAL_DYNAMIC` entry must specify:
-- **`fontFamily`**, **`fontSizePct`** (`%` of image height, or `fontSize` px), **`fontWeight`**, **`color`** (`#RRGGBB`), and **`align`** (`"left" | "center" | "right"`).
-- Optional: `baseline`, `letterSpacing`, `rotateDeg`, `prefix`, `suffix`, `padLength`, `uppercase`, `dateFormat` (`"ist_datetime" | "ist_date_upper" | "ist_date_short"`).
-- **Repeated fields** (e.g. ticket numbers on stub and main panel): define a `placements: [ { x, y, width, height, ... }, ... ]` array inside the element (or multiple elements with the same `source`). Every rendered text box is hard-clipped to its `[x, y, width, height]` region so dynamic text can never bleed onto `BAKED` artwork.
-
-## Bot Commands
-- `,blueprint list` — List all blueprints with live validation status
-- `,blueprint validate <id>` — Verify image, dimensions, inventory classifications, and non-overlap rules
-- `,blueprint preview <id> [@user]` — Render a sample PNG ticket before assigning to an event
-- `,blueprint set <id>` — Assign a validated blueprint to the active/latest lottery
-- `,blueprint reissue @user` — Regenerate an existing ticket preserving its original number & claim date
-- `,start [blueprint-id]` — Start a lottery (optionally pre-assigned to `<blueprint-id>`)
-````
-
-#### `assets/ticket-blueprints/strangerz-raffle/blueprint.json`
+All coordinates (`x`, `y`, `width`, `height`) MUST use **normalized percentages from `0` to `100`**, measured from the **top-left corner** of the image. Mixing `0..1` fractions is rejected during validation.
 
 ```json
 {
-  "schemaVersion": 1,
-  "blueprintId": "strangerz-raffle-v1",
-  "displayName": "Vintage Sage Raffle Ticket",
-  "image": "background.png",
-  "canvas": {
+  "schemaVersion": 2,
+  "image": {
+    "filename": "ticket_blueprint.png",
     "width": 2172,
     "height": 724,
-    "aspectRatio": "3:1",
-    "format": "png"
-  },
-  "coordinateSystem": {
-    "unit": "normalized",
-    "origin": "top-left",
-    "range": "0..1",
-    "description": "x, y, width and height are fractions of the full canvas dimensions. Convert to pixels using canvas.width and canvas.height."
-  },
-  "designRules": {
-    "preserveOriginalArtwork": true,
-    "preserveAspectRatio": true,
-    "neverOverwriteSourceImage": true,
-    "renderOutputFormat": "png",
-    "renderAtSourceDimensions": true,
-    "staticArtworkMustNotBeRedrawn": true,
-    "notes": [
-      "Use this exact background image as the ticket blueprint.",
-      "Only fields listed under dynamicFields may be changed.",
-      "Keep the ornamental border, hanging decorations, dotted perforation lines, wreath, bow, glass illustrations, sparkles, flourishes and all other artwork untouched.",
-      "The placeholder strings are printed in the source image. Clear only the corresponding placeholder text area before drawing its replacement; do not cover nearby ornaments or static labels.",
-      "The avatar placeholder silhouette is inside the wreath. Replace only the inner circular portrait area and preserve the surrounding wreath and bow."
-    ]
-  },
-  "staticText": [
-    {
-      "id": "subtitle",
-      "value": "Raffle Event",
-      "location": "main panel",
-      "editable": false
+    "format": "png",
+    "coordinateSystem": {
+      "unit": "percent",
+      "origin": "top-left",
+      "range": [0, 100]
     },
-    {
-      "id": "participationTagline",
-      "value": "JOIN • PARTICIPATE • WIN",
-      "location": "main panel",
-      "editable": false
-    },
-    {
-      "id": "ticketNumberLabel",
-      "value": "TICKET NO.",
-      "location": "right stub plaque",
-      "editable": false
-    },
-    {
-      "id": "claimedDateLabel",
-      "value": "CLAIMED ON:",
-      "location": "below right stub plaque",
-      "editable": false
+    "preservation": {
+      "preserveOriginalArtwork": true,
+      "preserveAspectRatio": true,
+      "neverOverwriteSourceImage": true,
+      "staticArtworkMustNotBeRedrawn": true,
+      "renderOutputFormat": "png"
     }
-  ],
-  "dynamicFields": {
-    "hostName": {
-      "source": "event.hostName",
-      "placeholderText": "{HOST_NAME}",
-      "box": { "x": 0.047, "y": 0.15, "width": 0.045, "height": 0.68 },
-      "rotationDegrees": 270,
-      "font": { "family": "sans-serif", "weight": 700, "sizePx": 32, "color": "#40583B", "uppercase": true, "letterSpacingPx": 2 },
-      "align": "center",
-      "verticalAlign": "middle",
-      "maxLines": 1
-    },
-    "eventTitle": {
-      "source": "event.title",
-      "placeholderText": "{EVENT_TITLE}",
-      "box": { "x": 0.145, "y": 0.245, "width": 0.475, "height": 0.19 },
-      "font": { "family": "serif", "weight": 700, "sizePx": 112, "color": "#40583B" },
-      "align": "center",
-      "verticalAlign": "middle",
-      "maxLines": 1,
-      "fitText": "shrink-to-fit"
-    },
-    "eventDate": {
-      "source": "event.displayDate",
-      "placeholderText": "{EVENT_DATE}",
-      "box": { "x": 0.222, "y": 0.655, "width": 0.158, "height": 0.075 },
-      "font": { "family": "sans-serif", "weight": 600, "sizePx": 39, "color": "#526A4A", "letterSpacingPx": 3 },
-      "align": "center",
-      "verticalAlign": "middle",
-      "maxLines": 1,
-      "fitText": "shrink-to-fit"
-    },
-    "eventTime": {
-      "source": "event.displayTime",
-      "placeholderText": "{EVENT_TIME}",
-      "box": { "x": 0.397, "y": 0.655, "width": 0.19, "height": 0.075 },
-      "font": { "family": "sans-serif", "weight": 600, "sizePx": 39, "color": "#526A4A", "letterSpacingPx": 3 },
-      "align": "center",
-      "verticalAlign": "middle",
-      "maxLines": 1,
-      "fitText": "shrink-to-fit"
-    },
-    "userAvatar": {
-      "source": "discord.userAvatar",
-      "placeholder": "generic silhouette inside the wreath",
-      "box": { "x": 0.8011, "y": 0.2472, "width": 0.0792, "height": 0.2376 },
-      "shape": "circle",
-      "fit": "cover",
-      "preserveWreath": true
-    },
-    "username": {
-      "source": "discord.username",
-      "placeholderText": "{Username}",
-      "box": { "x": 0.744, "y": 0.545, "width": 0.19, "height": 0.09 },
-      "font": { "family": "cursive", "weight": 500, "sizePx": 52, "color": "#526A4A" },
-      "align": "center",
-      "verticalAlign": "middle",
-      "maxLines": 1,
-      "fitText": "shrink-to-fit"
-    },
-    "ticketNumber": {
-      "source": "ticket.number",
-      "placeholderText": "{TICKET_NUMBER}",
-      "box": { "x": 0.748, "y": 0.715, "width": 0.185, "height": 0.085 },
-      "font": { "family": "serif", "weight": 700, "sizePx": 56, "color": "#40583B" },
-      "align": "center",
-      "verticalAlign": "middle",
-      "maxLines": 1,
-      "fitText": "shrink-to-fit",
-      "preserveLeadingZeros": true
-    },
-    "claimDate": {
-      "source": "ticket.claimedAtDisplay",
-      "placeholderText": "{CLAIM_DATE}",
-      "box": { "x": 0.813, "y": 0.827, "width": 0.108, "height": 0.045 },
-      "font": { "family": "sans-serif", "weight": 600, "sizePx": 21, "color": "#526A4A", "letterSpacingPx": 1.5 },
-      "align": "left",
-      "verticalAlign": "middle",
-      "maxLines": 1,
-      "fitText": "shrink-to-fit"
+  },
+  "event": {
+    "title": "STRANGERZ RAFFLE",
+    "subtitle": "Raffle Event",
+    "hostName": "RASHIKA",
+    "date": "DEC 25, 2026",
+    "time": "09:00 PM IST",
+    "inviteLink": "discord.gg/musafir",
+    "prizePool": "1000 INR",
+    "quote": "Join • Participate • Win",
+    "description": "Official Musafir Community Raffle Ticket",
+    "customFields": {
+      "tier": "VIP PASS"
     }
+  },
+  "avatar": {
+    "x": 80.11,
+    "y": 24.72,
+    "width": 7.92,
+    "height": 23.76,
+    "shape": "circle",
+    "crop": { "fit": "cover", "position": "centre" },
+    "border": { "color": "#40583B", "widthPx": 0 },
+    "preserveSurroundingArtwork": true
   },
   "placeholderCleanup": {
+    "enabled": true,
     "method": "background-aware-local-cleanup",
-    "instructions": [
-      "Remove only the literal placeholder glyphs listed in dynamicFields.placeholderText within their corresponding boxes.",
-      "Do not erase the entire field box where nearby artwork or static labels are present.",
-      "For text fields, restore the parchment texture locally before drawing the final value. Avoid a flat opaque rectangle if it creates a visible patch.",
-      "For userAvatar, replace the silhouette only inside the circular portrait mask."
-    ]
+    "failIfUnidentified": true
   },
-  "validation": {
-    "requiredEventSources": ["event.hostName", "event.title", "event.displayDate", "event.displayTime"],
-    "requiredUserSources": ["discord.username", "discord.userAvatar"],
-    "requiredTicketSources": ["ticket.number", "ticket.claimedAtDisplay"],
-    "rejectIfAnyRequiredSourceMissing": true,
-    "rejectIfAnyFieldOutsideCanvas": true,
-    "previewBeforeDelivery": true
-  }
+  "textElements": [
+    {
+      "id": "baked_subtitle",
+      "label": "Raffle Event",
+      "classification": "BAKED",
+      "x": 25.83,
+      "y": 43.92,
+      "width": 26.2,
+      "height": 8.15
+    },
+    {
+      "id": "event_title",
+      "label": "Main event title",
+      "classification": "EVENT_DYNAMIC",
+      "source": "event.title",
+      "placeholderText": "{EVENT_TITLE}",
+      "x": 14.5,
+      "y": 24.5,
+      "width": 47.5,
+      "height": 19.0,
+      "fontFamily": "serif",
+      "fontSize": 112,
+      "fontWeight": "700",
+      "color": "#40583B",
+      "align": "center",
+      "baseline": "middle",
+      "letterSpacing": 0,
+      "rotateDeg": 0,
+      "fitText": "shrink-to-fit"
+    },
+    {
+      "id": "ticket_number",
+      "label": "Sequential zero-padded ticket number",
+      "classification": "USER_DYNAMIC",
+      "source": "ticket.number",
+      "placeholderText": "{TICKET_NUMBER}",
+      "placements": [
+        {
+          "x": 74.8,
+          "y": 72.2,
+          "width": 18.5,
+          "height": 8.8,
+          "fontFamily": "serif",
+          "fontSize": 56,
+          "fontWeight": "700",
+          "color": "#40583B",
+          "align": "center",
+          "baseline": "middle",
+          "padLength": 4,
+          "fitText": "shrink-to-fit"
+        }
+      ]
+    },
+    {
+      "id": "footer_note",
+      "label": "Custom static-to-event note",
+      "classification": "MANUAL_DYNAMIC",
+      "text": "NON-TRANSFERABLE PASS",
+      "x": 30,
+      "y": 90,
+      "width": 40,
+      "height": 6,
+      "fontFamily": "sans-serif",
+      "fontSize": 22,
+      "fontWeight": "600",
+      "color": "#40583B",
+      "align": "center",
+      "baseline": "middle"
+    }
+  ]
 }
+```
+
+### Text Classification Reference
+1. **`BAKED`** — Static artwork/labels painted inside `ticket_blueprint.png`. Never touched by the renderer; any overlapping avatar or dynamic element causes validation failure.
+2. **`EVENT_DYNAMIC`** — Resolved strictly from `details.json`'s `event` block (never overwritten by Discord guild name or clock fallbacks). Supported sources:
+   `event.title`, `event.subtitle`, `event.hostName`, `event.date`, `event.displayDate`, `event.time`, `event.displayTime`, `event.inviteLink`, `event.prizePool`, `event.quote`, `event.description`, `event.custom.<key>`.
+3. **`USER_DYNAMIC`** — Resolved dynamically from Discord & SQLite ticket records. Supported sources:
+   `user.username`, `user.displayName`, `user.id`, `ticket.number`, `ticket.claimDate`.
+4. **`MANUAL_DYNAMIC`** — Admin-configured custom string declared directly in `text`.
+
+---
+
+## Event Workflow & Immutable SQLite Snapshots
+
+1. **Prepare files:** Replace `assets/ticket-blueprint/ticket_blueprint.png` and edit `assets/ticket-blueprint/details.json`.
+2. **Validate:** Run `,bp validate` to verify PNG decoding, exact dimensions, `details.json` schema, event values, zero `BAKED` overlaps, and local placeholder identification.
+3. **Preview:** Run `,bp preview` or `,bp preview @user` to inspect a sample rendered ticket PNG.
+4. **Start lottery:** Run `,start` and confirm **Yes**.
+   - On confirmation, MUSAFIR MANAGER atomically captures the exact PNG bytes (`BLOB`), `details.json` text, and SHA-256 checksums into the SQLite `STRICT` table `guild_lottery_ticket_blueprints`.
+5. **Safe file updates anytime:** You can replace `ticket_blueprint.png` and `details.json` for your next event even while the current lottery is active — every participant claim (`,claim`) and `,bp reissue @user` for an active or past lottery renders strictly from its own immutable SQLite snapshot.
+````
+
+#### `assets/ticket-blueprint/details.json`
+
+```json
+{
+  "schemaVersion": 2,
+  "image": {
+    "filename": "ticket_blueprint.png",
+    "width": 2172,
+    "height": 724,
+    "format": "png",
+    "coordinateSystem": {
+      "unit": "percent",
+      "origin": "top-left",
+      "range": [0, 100]
+    },
+    "preservation": {
+      "preserveOriginalArtwork": true,
+      "preserveAspectRatio": true,
+      "neverOverwriteSourceImage": true,
+      "staticArtworkMustNotBeRedrawn": true,
+      "renderOutputFormat": "png"
+    }
+  },
+  "event": {
+    "title": "STRANGERZ RAFFLE",
+    "subtitle": "Raffle Event",
+    "hostName": "RASHIKA",
+    "date": "DEC 25, 2026",
+    "time": "09:00 PM IST",
+    "inviteLink": "discord.gg/musafir",
+    "prizePool": "1000 INR",
+    "quote": "Join • Participate • Win",
+    "description": "Official Musafir Community Raffle Ticket",
+    "customFields": {}
+  },
+  "avatar": {
+    "x": 80.11,
+    "y": 24.72,
+    "width": 7.92,
+    "height": 23.76,
+    "shape": "circle",
+    "crop": {
+      "fit": "cover",
+      "position": "centre"
+    },
+    "border": {
+      "color": "#40583B",
+      "widthPx": 0
+    },
+    "preserveSurroundingArtwork": true
+  },
+  "placeholderCleanup": {
+    "enabled": true,
+    "method": "background-aware-local-cleanup",
+    "failIfUnidentified": true
+  },
+  "textElements": [
+    {
+      "id": "baked_subtitle",
+      "label": "Raffle Event",
+      "classification": "BAKED",
+      "x": 25.83,
+      "y": 43.92,
+      "width": 26.2,
+      "height": 8.15
+    },
+    {
+      "id": "baked_tagline",
+      "label": "JOIN • PARTICIPATE • WIN",
+      "classification": "BAKED",
+      "x": 19.98,
+      "y": 52.9,
+      "width": 37.06,
+      "height": 7.18
+    },
+    {
+      "id": "baked_ticket_no_label",
+      "label": "TICKET NO.",
+      "classification": "BAKED",
+      "x": 76.98,
+      "y": 68.23,
+      "width": 13.03,
+      "height": 3.87
+    },
+    {
+      "id": "baked_claimed_on_label",
+      "label": "CLAIMED ON:",
+      "classification": "BAKED",
+      "x": 73.71,
+      "y": 82.18,
+      "width": 7.5,
+      "height": 4.83
+    },
+    {
+      "id": "event_host_name",
+      "label": "Vertical event host attribution on left border",
+      "classification": "EVENT_DYNAMIC",
+      "source": "event.hostName",
+      "placeholderText": "{HOST_NAME}",
+      "x": 4.7,
+      "y": 15.0,
+      "width": 4.5,
+      "height": 68.0,
+      "fontFamily": "sans-serif",
+      "fontSize": 32,
+      "fontWeight": "700",
+      "color": "#40583B",
+      "align": "center",
+      "baseline": "middle",
+      "letterSpacing": 2,
+      "rotateDeg": 270,
+      "fitText": "shrink-to-fit",
+      "prefix": "HOSTED BY: ",
+      "uppercase": true
+    },
+    {
+      "id": "event_title",
+      "label": "Main event title banner",
+      "classification": "EVENT_DYNAMIC",
+      "source": "event.title",
+      "placeholderText": "{EVENT_TITLE}",
+      "x": 14.5,
+      "y": 24.5,
+      "width": 47.5,
+      "height": 19.0,
+      "fontFamily": "serif",
+      "fontSize": 112,
+      "fontWeight": "700",
+      "color": "#40583B",
+      "align": "center",
+      "baseline": "middle",
+      "letterSpacing": 0,
+      "rotateDeg": 0,
+      "fitText": "shrink-to-fit"
+    },
+    {
+      "id": "event_date",
+      "label": "Event date column on main panel",
+      "classification": "EVENT_DYNAMIC",
+      "source": "event.date",
+      "placeholderText": "{EVENT_DATE}",
+      "x": 22.2,
+      "y": 65.5,
+      "width": 15.8,
+      "height": 7.5,
+      "fontFamily": "sans-serif",
+      "fontSize": 39,
+      "fontWeight": "600",
+      "color": "#526A4A",
+      "align": "center",
+      "baseline": "middle",
+      "letterSpacing": 3,
+      "rotateDeg": 0,
+      "fitText": "shrink-to-fit"
+    },
+    {
+      "id": "event_time",
+      "label": "Event time column on main panel",
+      "classification": "EVENT_DYNAMIC",
+      "source": "event.time",
+      "placeholderText": "{EVENT_TIME}",
+      "x": 39.7,
+      "y": 65.5,
+      "width": 19.0,
+      "height": 7.5,
+      "fontFamily": "sans-serif",
+      "fontSize": 39,
+      "fontWeight": "600",
+      "color": "#526A4A",
+      "align": "center",
+      "baseline": "middle",
+      "letterSpacing": 3,
+      "rotateDeg": 0,
+      "fitText": "shrink-to-fit"
+    },
+    {
+      "id": "user_username",
+      "label": "Participant Discord username under portrait wreath",
+      "classification": "USER_DYNAMIC",
+      "source": "user.username",
+      "placeholderText": "{Username}",
+      "x": 74.4,
+      "y": 54.5,
+      "width": 19.0,
+      "height": 9.0,
+      "fontFamily": "cursive",
+      "fontSize": 52,
+      "fontWeight": "500",
+      "color": "#526A4A",
+      "align": "center",
+      "baseline": "middle",
+      "letterSpacing": 0,
+      "rotateDeg": 0,
+      "fitText": "shrink-to-fit"
+    },
+    {
+      "id": "ticket_number",
+      "label": "Sequential zero-padded ticket number on stub",
+      "classification": "USER_DYNAMIC",
+      "source": "ticket.number",
+      "placeholderText": "{TICKET_NUMBER}",
+      "x": 74.8,
+      "y": 72.2,
+      "width": 18.5,
+      "height": 8.8,
+      "fontFamily": "serif",
+      "fontSize": 56,
+      "fontWeight": "700",
+      "color": "#40583B",
+      "align": "center",
+      "baseline": "middle",
+      "letterSpacing": 0,
+      "rotateDeg": 0,
+      "padLength": 4,
+      "fitText": "shrink-to-fit"
+    },
+    {
+      "id": "ticket_claim_date",
+      "label": "Claim date timestamp next to CLAIMED ON:",
+      "classification": "USER_DYNAMIC",
+      "source": "ticket.claimDate",
+      "placeholderText": "{CLAIM_DATE}",
+      "x": 81.35,
+      "y": 82.0,
+      "width": 11.4,
+      "height": 5.1,
+      "fontFamily": "sans-serif",
+      "fontSize": 21,
+      "fontWeight": "600",
+      "color": "#526A4A",
+      "align": "left",
+      "baseline": "middle",
+      "letterSpacing": 1.5,
+      "rotateDeg": 0,
+      "dateFormat": "ist_date_upper",
+      "fitText": "shrink-to-fit"
+    }
+  ]
+}
+```
+
+#### `assets/ticket-blueprints/README.md`
+
+```markdown
+# Legacy Multi-Blueprint Archive (Deprecated for New Events)
+
+> **Deprecated for new events:** MUSAFIR MANAGER now uses the simplified two-file ticket system in [`assets/ticket-blueprint/`](../ticket-blueprint/README.md):
+> - `assets/ticket-blueprint/ticket_blueprint.png`
+> - `assets/ticket-blueprint/details.json`
+
+This folder (`assets/ticket-blueprints/`) is kept **read-only solely for pre-migration historical lottery records** created before `guild_lottery_ticket_blueprints` snapshots were introduced. New lotteries started via `,start` capture immutable snapshots directly from `assets/ticket-blueprint/` and never discover or select folders here.
 ```
 
 ---
@@ -691,6 +896,7 @@ import { createPaginationHandler } from './interactions/paginationHandler.js';
 import { createLotteryConfirmHandler } from './interactions/lotteryConfirmHandler.js';
 import { createGiveawayReactionHandler } from './events/giveawayReactionHandler.js';
 import { createGiveawayScheduler } from './services/giveawayScheduler.js';
+import { createTicketBlueprintLoader } from './services/ticketBlueprintRegistry.js';
 
 function isTrackableGuildMessage(message) {
   return Boolean(
@@ -730,10 +936,19 @@ export function createBot({
   });
 
   const pendingConfirms = new Map();
+  const blueprintLoader = lotteryStore ? createTicketBlueprintLoader() : null;
   const commandList =
     commands ??
     (statsStore || vcStore || giveawayStore || lotteryStore
-      ? createCommands({ statsStore, vcStore, giveawayStore, lotteryStore, pendingConfirms, logger })
+      ? createCommands({
+          statsStore,
+          vcStore,
+          giveawayStore,
+          lotteryStore,
+          blueprintLoader,
+          pendingConfirms,
+          logger,
+        })
       : allCommands);
   const registry = createCommandRegistry(commandList);
   const dispatch = createDispatcher({
@@ -747,7 +962,14 @@ export function createBot({
       ? createPaginationHandler({ statsStore, vcStore, lotteryStore, logger })
       : null;
   const handleLotteryConfirm = lotteryStore
-    ? createLotteryConfirmHandler({ lotteryStore, pendingConfirms, godIds: config.godIds, client, logger })
+    ? createLotteryConfirmHandler({
+        lotteryStore,
+        pendingConfirms,
+        godIds: config.godIds,
+        blueprintLoader,
+        client,
+        logger,
+      })
     : null;
   const giveawayReactions = giveawayStore ? createGiveawayReactionHandler({ giveawayStore, logger }) : null;
   const giveawayScheduler = giveawayStore
@@ -1475,6 +1697,16 @@ CREATE TABLE IF NOT EXISTS guild_lottery_winners (
   drawn_at_ms INTEGER NOT NULL CHECK (drawn_at_ms > 0),
   PRIMARY KEY (lottery_id, position),
   UNIQUE (lottery_id, user_id),
+  FOREIGN KEY (lottery_id) REFERENCES guild_lotteries (id) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS guild_lottery_ticket_blueprints (
+  lottery_id TEXT NOT NULL PRIMARY KEY,
+  image_png BLOB NOT NULL,
+  details_json TEXT NOT NULL,
+  image_sha256 TEXT NOT NULL,
+  details_sha256 TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0),
   FOREIGN KEY (lottery_id) REFERENCES guild_lotteries (id) ON DELETE CASCADE
 ) STRICT;
 `;
@@ -2597,6 +2829,34 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
   const updateLotteryEventMetaStmt = db.prepare(`
     UPDATE guild_lotteries SET event_meta_json = ?, updated_at = ? WHERE id = ? AND guild_id = ?
   `);
+  const insertSnapshotStmt = db.prepare(`
+    INSERT INTO guild_lottery_ticket_blueprints (
+      lottery_id, image_png, details_json, image_sha256, details_sha256, created_at_ms
+    )
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  const getSnapshotStmt = db.prepare(`
+    SELECT lottery_id, image_png, details_json, image_sha256, details_sha256, created_at_ms
+    FROM guild_lottery_ticket_blueprints
+    WHERE lottery_id = ?
+  `);
+  const getSnapshotForGuildStmt = db.prepare(`
+    SELECT s.lottery_id, s.image_png, s.details_json, s.image_sha256, s.details_sha256, s.created_at_ms
+    FROM guild_lottery_ticket_blueprints s
+    JOIN guild_lotteries l ON l.id = s.lottery_id
+    WHERE s.lottery_id = ? AND l.guild_id = ?
+  `);
+  const getLatestUserTicketInGuildStmt = db.prepare(`
+    SELECT t.*
+    FROM guild_lottery_tickets t
+    JOIN guild_lotteries l ON l.id = t.lottery_id
+    WHERE l.guild_id = ? AND t.user_id = ?
+    ORDER BY l.started_at_ms DESC
+    LIMIT 1
+  `);
+  const getLotteryByIdInGuildStmt = db.prepare(`
+    SELECT * FROM guild_lotteries WHERE id = ? AND guild_id = ?
+  `);
   const getVcSettingStmt = db.prepare(`SELECT vc_channel_id FROM guild_lottery_settings WHERE guild_id = ?`);
   const upsertVcSettingStmt = db.prepare(`
     INSERT INTO guild_lottery_settings (guild_id, vc_channel_id, updated_by, updated_at)
@@ -2688,7 +2948,7 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
       return mapLotteryRow(row, countTicketsStmt.get(row.id).cnt, countWinnersStmt.get(row.id).cnt);
     },
 
-    startLottery({ guildId, channelId, hostId, blueprintId = null, eventMeta = null }) {
+    startLottery({ guildId, channelId, hostId, snapshot = null, blueprintId = null, eventMeta = null }) {
       const gId = assertSnowflake(guildId, 'guildId');
       const cId = assertSnowflake(channelId, 'channelId');
       const hId = assertSnowflake(hostId, 'hostId');
@@ -2698,16 +2958,84 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
       const isoNow = new Date(nowMs).toISOString();
       const lotteryId = crypto.randomUUID();
 
+      let preparedSnapshot = null;
+      if (snapshot !== null && snapshot !== undefined) {
+        const imgBuf = Buffer.isBuffer(snapshot.imagePng)
+          ? snapshot.imagePng
+          : snapshot.imagePng instanceof Uint8Array
+            ? Buffer.from(snapshot.imagePng)
+            : null;
+        if (!imgBuf || imgBuf.length === 0) {
+          throw new Error('Blueprint snapshot requires a non-empty PNG Buffer.');
+        }
+        if (typeof snapshot.detailsJson !== 'string' || snapshot.detailsJson.length === 0) {
+          throw new Error('Blueprint snapshot requires a non-empty detailsJson string.');
+        }
+        const computedImgHash = crypto.createHash('sha256').update(imgBuf).digest('hex');
+        const computedDetailsHash = crypto
+          .createHash('sha256')
+          .update(snapshot.detailsJson, 'utf8')
+          .digest('hex');
+        if (snapshot.imageSha256 && snapshot.imageSha256 !== computedImgHash) {
+          throw new Error('Blueprint snapshot image SHA-256 verification failed.');
+        }
+        if (snapshot.detailsSha256 && snapshot.detailsSha256 !== computedDetailsHash) {
+          throw new Error('Blueprint snapshot details SHA-256 verification failed.');
+        }
+        preparedSnapshot = {
+          imagePng: imgBuf,
+          detailsJson: snapshot.detailsJson,
+          imageSha256: computedImgHash,
+          detailsSha256: computedDetailsHash,
+        };
+      }
+
       return runInTransaction(() => {
         if (getActiveStmt.get(gId)) {
           return { ok: false, reason: 'already_active' };
         }
         // Every new lottery begins with no inherited VC requirement
         insertLotteryStmt.run(lotteryId, gId, cId, null, safeBlueprintId, metaJson, hId, nowMs, isoNow, isoNow);
+        if (preparedSnapshot) {
+          insertSnapshotStmt.run(
+            lotteryId,
+            preparedSnapshot.imagePng,
+            preparedSnapshot.detailsJson,
+            preparedSnapshot.imageSha256,
+            preparedSnapshot.detailsSha256,
+            nowMs
+          );
+        }
         deleteVcSettingStmt.run(gId);
         const created = getActiveStmt.get(gId);
-        return { ok: true, lottery: mapLotteryRow(created, 0, 0) };
+        return {
+          ok: true,
+          lottery: mapLotteryRow(created, 0, 0),
+          snapshotHashes: preparedSnapshot
+            ? {
+                imageSha256: preparedSnapshot.imageSha256,
+                detailsSha256: preparedSnapshot.detailsSha256,
+              }
+            : null,
+        };
       });
+    },
+
+    getLotteryBlueprintSnapshot(lotteryId, guildId = null) {
+      const id = String(lotteryId ?? '').trim();
+      if (!id) return null;
+      const row = guildId
+        ? getSnapshotForGuildStmt.get(id, assertSnowflake(guildId, 'guildId'))
+        : getSnapshotStmt.get(id);
+      if (!row) return null;
+      return {
+        lotteryId: row.lottery_id,
+        imagePng: Buffer.from(row.image_png),
+        detailsJson: row.details_json,
+        imageSha256: row.image_sha256,
+        detailsSha256: row.details_sha256,
+        createdAtMs: Number(row.created_at_ms),
+      };
     },
 
     setEventMetadata({ guildId, eventMeta }) {
@@ -2751,13 +3079,18 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
     getUserTicket({ guildId, userId }) {
       const gId = assertSnowflake(guildId, 'guildId');
       const uId = assertSnowflake(userId, 'userId');
-      const lottery = getActiveStmt.get(gId) ?? getLatestStmt.get(gId);
-      if (!lottery) return { ok: false, reason: 'no_lottery' };
-      const ticket = getTicketByUserStmt.get(lottery.id, uId);
+      const latestLottery = getActiveStmt.get(gId) ?? getLatestStmt.get(gId);
+      if (!latestLottery) return { ok: false, reason: 'no_lottery' };
+      const ticket = getTicketByUserStmt.get(latestLottery.id, uId) ?? getLatestUserTicketInGuildStmt.get(gId, uId);
       if (!ticket) return { ok: false, reason: 'no_ticket' };
+      const owningLottery = getLotteryByIdInGuildStmt.get(ticket.lottery_id, gId) ?? latestLottery;
       return {
         ok: true,
-        lottery: mapLotteryRow(lottery, countTicketsStmt.get(lottery.id).cnt, countWinnersStmt.get(lottery.id).cnt),
+        lottery: mapLotteryRow(
+          owningLottery,
+          countTicketsStmt.get(owningLottery.id).cnt,
+          countWinnersStmt.get(owningLottery.id).cnt
+        ),
         ticket: mapTicketRow(ticket),
       };
     },
@@ -2959,23 +3292,29 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
 
 ---
 
-### 6.5 Ticket Blueprint Registry, Sharp/SVG Renderer, Delivery & Scheduler Services
+### 6.5 Ticket Blueprint Loader, Sharp/SVG Renderer, Delivery & Scheduler Services
 
 #### `src/services/ticketBlueprintRegistry.js`
 
 ```javascript
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { sanitizeSecretText } from '../utils/logger.js';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-export const DEFAULT_BLUEPRINTS_ROOT = path.join(PROJECT_ROOT, 'assets', 'ticket-blueprints');
+export const DEFAULT_TICKET_BLUEPRINT_DIR = path.join(PROJECT_ROOT, 'assets', 'ticket-blueprint');
+export const DEFAULT_LEGACY_BLUEPRINTS_ROOT = path.join(PROJECT_ROOT, 'assets', 'ticket-blueprints');
+
+export const TICKET_IMAGE_FILENAME = 'ticket_blueprint.png';
+export const TICKET_DETAILS_FILENAME = 'details.json';
 
 export const BLUEPRINT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ELEMENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
+const CUSTOM_EVENT_SOURCE_RE = /^event\.custom\.([a-zA-Z0-9_-]{1,48})$/;
 const SAFE_BASENAME_RE = /^[A-Za-z0-9._-]{1,128}$/;
-const ALLOWED_IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/;
 const FONT_FAMILY_RE = /^[A-Za-z0-9 _,-]{1,64}$/;
 const FONT_WEIGHT_RE = /^(?:normal|bold|[1-9]00)$/;
@@ -2984,6 +3323,7 @@ const VALID_BASELINES = new Set(['top', 'middle', 'bottom']);
 const VALID_DATE_FORMATS = new Set(['ist_datetime', 'ist_date_upper', 'ist_date_short']);
 const VALID_AVATAR_SHAPES = new Set(['circle', 'square', 'rounded']);
 const VALID_CROP_FITS = new Set(['cover', 'contain']);
+const VALID_FIT_MODES = new Set(['shrink-to-fit', 'clip', 'none']);
 const VALID_CROP_POSITIONS = new Set([
   'centre',
   'center',
@@ -2998,13 +3338,38 @@ const VALID_CROP_POSITIONS = new Set([
   'attention',
   'entropy',
 ]);
+
 export const VALID_CLASSIFICATIONS = new Set([
   'BAKED',
   'EVENT_DYNAMIC',
   'USER_DYNAMIC',
   'MANUAL_DYNAMIC',
 ]);
+
 export const USER_DYNAMIC_SOURCES = new Set([
+  'user.username',
+  'user.displayName',
+  'user.id',
+  'ticket.number',
+  'ticket.claimDate',
+]);
+
+export const EVENT_DYNAMIC_SOURCES = new Set([
+  'event.title',
+  'event.subtitle',
+  'event.hostName',
+  'event.date',
+  'event.displayDate',
+  'event.time',
+  'event.displayTime',
+  'event.inviteLink',
+  'event.prizePool',
+  'event.quote',
+  'event.description',
+]);
+
+const LEGACY_USER_DYNAMIC_SOURCES = new Set([
+  ...USER_DYNAMIC_SOURCES,
   'username',
   'displayName',
   'userId',
@@ -3013,10 +3378,11 @@ export const USER_DYNAMIC_SOURCES = new Set([
   'discord.username',
   'discord.displayName',
   'discord.userId',
-  'ticket.number',
   'ticket.claimedAtDisplay',
 ]);
-export const EVENT_DYNAMIC_SOURCES = new Set([
+
+const LEGACY_EVENT_DYNAMIC_SOURCES = new Set([
+  ...EVENT_DYNAMIC_SOURCES,
   'eventId',
   'lotteryId',
   'guildName',
@@ -3026,11 +3392,8 @@ export const EVENT_DYNAMIC_SOURCES = new Set([
   'title',
   'displayDate',
   'displayTime',
-  'event.hostName',
-  'event.title',
-  'event.displayDate',
-  'event.displayTime',
 ]);
+
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_JSON_BYTES = 64 * 1024;
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
@@ -3052,6 +3415,10 @@ function hasForbiddenKeys(value, depth = 0) {
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sanitizeCleanString(value, maxLen = 256) {
+  return sanitizeSecretText(String(value ?? '')).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
 }
 
 function checkPct(value, label, errors, { min = 0, max = 100, exclusiveMin = false } = {}) {
@@ -3112,6 +3479,20 @@ function boxesOverlap(a, b, eps = 0.01) {
   );
 }
 
+function resolveContainedRealPath(rootRealPath, targetPath) {
+  const resolved = path.resolve(targetPath);
+  const rootWithSep = rootRealPath.endsWith(path.sep) ? rootRealPath : `${rootRealPath}${path.sep}`;
+  if (resolved !== rootRealPath && !resolved.startsWith(rootWithSep)) {
+    return null;
+  }
+  if (!fs.existsSync(resolved)) return null;
+  const realTarget = fs.realpathSync(resolved);
+  if (realTarget !== rootRealPath && !realTarget.startsWith(rootWithSep)) {
+    return null;
+  }
+  return realTarget;
+}
+
 function validateDynamicPlacement(raw, defaults, label, errors, { scaleFactor = 1 } = {}) {
   if (!isPlainObject(raw)) {
     errors.push(`"${label}" must be a placement object.`);
@@ -3134,7 +3515,7 @@ function validateDynamicPlacement(raw, defaults, label, errors, { scaleFactor = 
   const hasPct = rawSizePct !== undefined;
   const hasPx = rawSizePx !== undefined;
   if (!hasPct && !hasPx) {
-    errors.push(`"${label}" must specify "fontSizePct" or "fontSize"/"sizePx".`);
+    errors.push(`"${label}" must specify "fontSizePct" or "fontSize".`);
   }
 
   let fontSizePct = null;
@@ -3205,6 +3586,16 @@ function validateDynamicPlacement(raw, defaults, label, errors, { scaleFactor = 
     }
   }
 
+  let fitText = null;
+  if (merged.fitText !== undefined && merged.fitText !== null) {
+    const normalizedFit = String(merged.fitText).trim().toLowerCase();
+    if (!VALID_FIT_MODES.has(normalizedFit)) {
+      errors.push(`"${label}.fitText" must be shrink-to-fit, clip, or none.`);
+    } else {
+      fitText = normalizedFit;
+    }
+  }
+
   const defaultDateFormat = scaleFactor === 100 ? 'ist_date_upper' : 'ist_datetime';
   const dateFormat = merged.dateFormat !== undefined ? String(merged.dateFormat).trim() : defaultDateFormat;
   if (!VALID_DATE_FORMATS.has(dateFormat)) {
@@ -3222,14 +3613,16 @@ function validateDynamicPlacement(raw, defaults, label, errors, { scaleFactor = 
     align,
     baseline,
     rotateDeg,
-    fitText: typeof merged.fitText === 'string' ? merged.fitText.trim().toLowerCase() : null,
+    fitText,
     prefix: merged.prefix !== undefined ? String(merged.prefix).slice(0, 24) : '',
     suffix: merged.suffix !== undefined ? String(merged.suffix).slice(0, 24) : '',
     padLength,
     uppercase: Boolean(merged.uppercase),
     dateFormat,
     placeholderText:
-      typeof merged.placeholderText === 'string' ? merged.placeholderText.trim().slice(0, 64) : null,
+      typeof merged.placeholderText === 'string' && merged.placeholderText.trim()
+        ? merged.placeholderText.trim().slice(0, 64)
+        : null,
   };
 }
 
@@ -3274,6 +3667,25 @@ function validateAvatarPlacement(raw, label, errors, { scaleFactor = 1 } = {}) {
     errors.push(`"${label}.crop.position" is not a supported crop gravity.`);
   }
 
+  let border = null;
+  if (raw.border !== undefined && raw.border !== null) {
+    if (!isPlainObject(raw.border)) {
+      errors.push(`"${label}.border" must be an object.`);
+    } else {
+      const widthPx = raw.border.widthPx ?? 0;
+      const borderColor = String(raw.border.color ?? '#000000').trim();
+      if (typeof widthPx !== 'number' || !Number.isFinite(widthPx) || widthPx < 0 || widthPx > 32) {
+        errors.push(`"${label}.border.widthPx" must be between 0 and 32.`);
+      }
+      if (!HEX_COLOR_RE.test(borderColor)) {
+        errors.push(`"${label}.border.color" must be a valid hex color.`);
+      }
+      if (widthPx > 0) {
+        border = { color: borderColor, widthPx };
+      }
+    }
+  }
+
   return {
     ...box,
     shape,
@@ -3282,461 +3694,681 @@ function validateAvatarPlacement(raw, label, errors, { scaleFactor = 1 } = {}) {
       fit: cropFit,
       position: cropPosition,
     },
-    preserveWreath: Boolean(raw.preserveWreath),
+    border,
+    preserveWreath: Boolean(raw.preserveWreath ?? raw.preserveSurroundingArtwork),
   };
 }
 
-function resolveContainedRealPath(rootRealPath, targetPath) {
-  const resolved = path.resolve(targetPath);
-  const rootWithSep = rootRealPath.endsWith(path.sep) ? rootRealPath : `${rootRealPath}${path.sep}`;
-  if (resolved !== rootRealPath && !resolved.startsWith(rootWithSep)) {
+function validateAndNormalizeEventConfig(rawEvent, errors) {
+  if (!isPlainObject(rawEvent)) {
+    errors.push('Missing required "event" object inside `details.json`.');
     return null;
   }
-  if (!fs.existsSync(resolved)) return null;
-  const realTarget = fs.realpathSync(resolved);
-  if (realTarget !== rootRealPath && !realTarget.startsWith(rootWithSep)) {
-    return null;
+
+  const normalized = {};
+  const scalarFields = [
+    'title',
+    'subtitle',
+    'hostName',
+    'date',
+    'displayDate',
+    'time',
+    'displayTime',
+    'inviteLink',
+    'prizePool',
+    'quote',
+    'description',
+  ];
+
+  for (const field of scalarFields) {
+    const rawVal = rawEvent[field];
+    if (rawVal === undefined || rawVal === null) continue;
+    if (typeof rawVal !== 'string') {
+      errors.push(`"event.${field}" must be a string.`);
+      continue;
+    }
+    normalized[field] = sanitizeCleanString(rawVal, 256);
   }
-  return realTarget;
+
+  if (normalized.date && !normalized.displayDate) normalized.displayDate = normalized.date;
+  if (normalized.displayDate && !normalized.date) normalized.date = normalized.displayDate;
+  if (normalized.time && !normalized.displayTime) normalized.displayTime = normalized.time;
+  if (normalized.displayTime && !normalized.time) normalized.time = normalized.displayTime;
+
+  const customFields = {};
+  if (rawEvent.customFields !== undefined && rawEvent.customFields !== null) {
+    if (!isPlainObject(rawEvent.customFields)) {
+      errors.push('"event.customFields" must be a plain object.');
+    } else {
+      for (const [k, v] of Object.entries(rawEvent.customFields)) {
+        if (!/^[a-zA-Z0-9_-]{1,48}$/.test(k)) {
+          errors.push(`"event.customFields.${k}" contains invalid key characters.`);
+          continue;
+        }
+        if (typeof v !== 'string') {
+          errors.push(`"event.customFields.${k}" must be a string.`);
+          continue;
+        }
+        customFields[k] = sanitizeCleanString(v, 256);
+      }
+    }
+  }
+  normalized.customFields = Object.freeze(customFields);
+
+  return Object.freeze(normalized);
 }
 
-function mapSourceToClassification(rawSource) {
-  const src = String(rawSource ?? '').trim();
-  if (EVENT_DYNAMIC_SOURCES.has(src)) return 'EVENT_DYNAMIC';
-  if (USER_DYNAMIC_SOURCES.has(src)) return 'USER_DYNAMIC';
-  return null;
+function resolveEventFieldValue(eventConfig, source) {
+  if (!eventConfig) return '';
+  if (source === 'event.date' || source === 'event.displayDate') {
+    return eventConfig.date ?? eventConfig.displayDate ?? '';
+  }
+  if (source === 'event.time' || source === 'event.displayTime') {
+    return eventConfig.time ?? eventConfig.displayTime ?? '';
+  }
+  if (source.startsWith('event.custom.')) {
+    const key = source.slice('event.custom.'.length);
+    return eventConfig.customFields?.[key] ?? '';
+  }
+  if (source.startsWith('event.')) {
+    const key = source.slice('event.'.length);
+    return eventConfig[key] ?? '';
+  }
+  return eventConfig[source] ?? '';
+}
+
+function isSupportedV2EventSource(source) {
+  return EVENT_DYNAMIC_SOURCES.has(source) || CUSTOM_EVENT_SOURCE_RE.test(source);
 }
 
 /**
- * Discovers, security-checks, and validates per-image ticket blueprints across both:
- * - Classified `textElements` (`0..100%`) blueprints, and
- * - `schemaVersion: 1` (`0..1` normalized fraction) event blueprints (`strangerz-raffle-v1`).
+ * Parses and strictly validates the refactored single-blueprint configuration (`details.json`)
+ * together with its master PNG buffer (`ticket_blueprint.png`), both for live loads and immutable DB snapshots.
  */
-export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_ROOT } = {}) {
-  const resolvedRoot = path.resolve(blueprintsRoot);
+export async function validateDetailsAndImageBuffer({
+  imageBuffer,
+  detailsJson,
+  imageFilename = TICKET_IMAGE_FILENAME,
+  imagePath = null,
+}) {
+  const errors = [];
 
-  function getRealRoot() {
-    if (!fs.existsSync(resolvedRoot)) return null;
-    const stat = fs.lstatSync(resolvedRoot);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
-    return fs.realpathSync(resolvedRoot);
+  if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
+    return { ok: false, errors: [`Missing or empty PNG image (${TICKET_IMAGE_FILENAME}).`] };
+  }
+  if (imageBuffer.length > MAX_IMAGE_BYTES) {
+    return { ok: false, errors: [`Image exceeds ${MAX_IMAGE_BYTES} bytes.`] };
+  }
+  if (typeof detailsJson !== 'string' || Buffer.byteLength(detailsJson, 'utf8') === 0) {
+    return { ok: false, errors: [`Missing or empty ${TICKET_DETAILS_FILENAME}.`] };
+  }
+  if (Buffer.byteLength(detailsJson, 'utf8') > MAX_JSON_BYTES) {
+    return { ok: false, errors: [`"${TICKET_DETAILS_FILENAME}" exceeds ${MAX_JSON_BYTES} byte limit.`] };
   }
 
-  async function validateDirectory(dirRealPath, folderName) {
-    const errors = [];
-    const jsonCandidate = path.join(dirRealPath, 'blueprint.json');
-    const jsonRealPath = resolveContainedRealPath(dirRealPath, jsonCandidate);
-    if (!jsonRealPath || !fs.statSync(jsonRealPath).isFile()) {
-      return {
-        ok: false,
-        blueprintId: folderName,
-        errors: [`Missing "blueprint.json" inside blueprint "${folderName}".`],
-      };
-    }
+  let parsed;
+  try {
+    parsed = JSON.parse(detailsJson);
+  } catch (err) {
+    return { ok: false, errors: [`Invalid JSON in "${TICKET_DETAILS_FILENAME}": ${err.message}`] };
+  }
 
-    const jsonStat = fs.statSync(jsonRealPath);
-    if (jsonStat.size > MAX_JSON_BYTES) {
-      return {
-        ok: false,
-        blueprintId: folderName,
-        errors: [`"blueprint.json" exceeds ${MAX_JSON_BYTES} byte limit.`],
-      };
-    }
-
-    let parsed;
-    try {
-      parsed = JSON.parse(fs.readFileSync(jsonRealPath, 'utf8'));
-    } catch (err) {
-      return {
-        ok: false,
-        blueprintId: folderName,
-        errors: [`Invalid JSON in "blueprint.json": ${err.message}`],
-      };
-    }
-
-    if (!isPlainObject(parsed) || hasForbiddenKeys(parsed)) {
-      return {
-        ok: false,
-        blueprintId: folderName,
-        errors: ['"blueprint.json" must be a plain JSON object without forbidden prototype keys.'],
-      };
-    }
-
-    const isSchemaV1 = parsed.schemaVersion === 1 || isPlainObject(parsed.dynamicFields);
-    const declaredId = String(parsed.blueprintId ?? parsed.id ?? '').trim();
-    const effectiveId = isSchemaV1 ? declaredId : folderName;
-
-    if (!BLUEPRINT_ID_RE.test(declaredId)) {
-      errors.push(`Invalid blueprint ID "${declaredId}".`);
-    }
-    if (!isSchemaV1 && declaredId !== folderName) {
-      errors.push(`Blueprint "id" ("${declaredId}") must match folder name "${folderName}".`);
-    }
-
-    const imageFilename = String(parsed.imageFilename ?? parsed.image ?? '').trim();
-    const ext = path.extname(imageFilename).toLowerCase();
-    if (!SAFE_BASENAME_RE.test(imageFilename) || !ALLOWED_IMG_EXTS.has(ext)) {
-      errors.push('"imageFilename" must be a safe local filename ending in .png, .jpg, .jpeg, or .webp.');
-    }
-
-    let imageRealPath = null;
-    let realWidth = null;
-    let realHeight = null;
-    if (SAFE_BASENAME_RE.test(imageFilename) && ALLOWED_IMG_EXTS.has(ext)) {
-      imageRealPath = resolveContainedRealPath(dirRealPath, path.join(dirRealPath, imageFilename));
-      if (!imageRealPath || !fs.statSync(imageRealPath).isFile()) {
-        errors.push(`Missing background image file "${imageFilename}".`);
-      } else {
-        const imgStat = fs.statSync(imageRealPath);
-        if (imgStat.size > MAX_IMAGE_BYTES) {
-          errors.push(`Background image exceeds ${MAX_IMAGE_BYTES} bytes.`);
-        } else {
-          try {
-            const meta = await sharp(imageRealPath, { limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
-            if (!meta.width || !meta.height) {
-              errors.push('Background image has unreadable pixel dimensions.');
-            } else {
-              realWidth = meta.width;
-              realHeight = meta.height;
-            }
-          } catch (imgErr) {
-            errors.push(`Background image could not be decoded by Sharp: ${imgErr.message}`);
-          }
-        }
-      }
-    }
-
-    const dimObj = isPlainObject(parsed.dimensions)
-      ? parsed.dimensions
-      : isPlainObject(parsed.canvas)
-        ? parsed.canvas
-        : null;
-    if (!dimObj) {
-      errors.push('Missing required "dimensions" or "canvas" object (`{ width, height }`).');
-    } else {
-      const cfgW = dimObj.width;
-      const cfgH = dimObj.height;
-      if (!Number.isInteger(cfgW) || cfgW < 1 || cfgW > 10000 || !Number.isInteger(cfgH) || cfgH < 1 || cfgH > 10000) {
-        errors.push('Configured width and height must be integers between 1 and 10000.');
-      } else if (realWidth !== null && realHeight !== null && (cfgW !== realWidth || cfgH !== realHeight)) {
-        errors.push(
-          `Configured dimensions (${cfgW}x${cfgH}) do not match actual image dimensions (${realWidth}x${realHeight}).`
-        );
-      }
-    }
-
-    let avatars = [];
-    const bakedElements = [];
-    const dynamicElements = [];
-    let placeholderCleanup = null;
-    let requiredEventSources = [];
-    let rejectIfAnyRequiredSourceMissing = false;
-
-    if (isSchemaV1) {
-      const scaleFactor = parsed.coordinateSystem?.range === '0..1' ? 100 : 1;
-
-      if (Array.isArray(parsed.staticText)) {
-        for (const st of parsed.staticText) {
-          if (!isPlainObject(st)) continue;
-          bakedElements.push({
-            id: String(st.id ?? 'static'),
-            label: String(st.value ?? ''),
-            classification: 'BAKED',
-            box: null,
-          });
-        }
-      }
-
-      if (!isPlainObject(parsed.dynamicFields) || Object.keys(parsed.dynamicFields).length === 0) {
-        errors.push('Missing required "dynamicFields" object for schemaVersion 1 blueprint.');
-      } else {
-        for (const [key, rawField] of Object.entries(parsed.dynamicFields)) {
-          if (!isPlainObject(rawField)) {
-            errors.push(`"dynamicFields.${key}" must be an object.`);
-            continue;
-          }
-          const src = String(rawField.source ?? '').trim();
-          if (key === 'userAvatar' || key === 'avatar' || src === 'discord.userAvatar') {
-            const av = validateAvatarPlacement(rawField, `dynamicFields.${key}`, errors, { scaleFactor });
-            if (av) avatars.push(av);
-            continue;
-          }
-
-          const classification = mapSourceToClassification(src);
-          if (!classification) {
-            errors.push(`"dynamicFields.${key}.source" ("${src}") is not a supported user/event/ticket source.`);
-            continue;
-          }
-
-          const isHostBox = src === 'event.hostName' && !parsed.staticText?.some((s) => /hosted by/i.test(String(s.value)));
-          const placementDefaults = isHostBox && !rawField.prefix ? { prefix: 'HOSTED BY: ' } : {};
-          const p = validateDynamicPlacement(rawField, placementDefaults, `dynamicFields.${key}`, errors, { scaleFactor });
-          if (p) {
-            dynamicElements.push({
-              id: key,
-              label: key,
-              classification,
-              source: src,
-              text: null,
-              fallbackValue: '',
-              placements: [p],
-            });
-          }
-        }
-      }
-
-      if (avatars.length === 0) {
-        errors.push('Missing required user avatar placement inside "dynamicFields".');
-      }
-
-      if (isPlainObject(parsed.placeholderCleanup)) {
-        placeholderCleanup = {
-          method: String(parsed.placeholderCleanup.method ?? 'background-aware-local-cleanup'),
-        };
-      }
-      if (isPlainObject(parsed.validation)) {
-        if (Array.isArray(parsed.validation.requiredEventSources)) {
-          requiredEventSources = parsed.validation.requiredEventSources.map((s) => String(s));
-        }
-        rejectIfAnyRequiredSourceMissing = Boolean(parsed.validation.rejectIfAnyRequiredSourceMissing);
-      }
-    } else {
-      // Classified textElements schema
-      if (parsed.avatar === undefined || parsed.avatar === null) {
-        errors.push('Missing required field "avatar".');
-      } else {
-        const rawAvatars = Array.isArray(parsed.avatar) ? parsed.avatar : [parsed.avatar];
-        if (rawAvatars.length === 0 || rawAvatars.length > 5) {
-          errors.push('"avatar" must contain 1 to 5 placements.');
-        } else {
-          avatars = rawAvatars.map((av, i) => validateAvatarPlacement(av, `avatar[${i}]`, errors)).filter(Boolean);
-        }
-      }
-
-      const rawElements = parsed.textElements;
-      const seenElementIds = new Set();
-
-      if (!Array.isArray(rawElements) || rawElements.length === 0) {
-        errors.push('Missing required non-empty "textElements" inventory declaring every visible text element.');
-      } else if (rawElements.length > MAX_TEXT_ELEMENTS) {
-        errors.push(`"textElements" exceeds maximum ${MAX_TEXT_ELEMENTS} entries.`);
-      } else {
-        for (let i = 0; i < rawElements.length; i++) {
-          const rawEl = rawElements[i];
-          const ctx = `textElements[${i}]`;
-          if (!isPlainObject(rawEl)) {
-            errors.push(`"${ctx}" must be an object.`);
-            continue;
-          }
-
-          const elId = typeof rawEl.id === 'string' ? rawEl.id.trim() : '';
-          if (!ELEMENT_ID_RE.test(elId)) {
-            errors.push(`"${ctx}.id" must match [a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}.`);
-            continue;
-          }
-          if (seenElementIds.has(elId)) {
-            errors.push(`Duplicate text element id "${elId}".`);
-            continue;
-          }
-          seenElementIds.add(elId);
-
-          const label = typeof rawEl.label === 'string' ? rawEl.label.trim().slice(0, 160) : '';
-          if (!label) {
-            errors.push(`"${ctx}.label" must describe the text element.`);
-          }
-
-          const classification = typeof rawEl.classification === 'string' ? rawEl.classification.trim() : '';
-          if (!VALID_CLASSIFICATIONS.has(classification)) {
-            errors.push(
-              `"${ctx}.classification" ("${classification}") must be one of: BAKED, EVENT_DYNAMIC, USER_DYNAMIC, MANUAL_DYNAMIC.`
-            );
-            continue;
-          }
-
-          if (classification === 'BAKED') {
-            const box = extractBox(rawEl, `${ctx}(${elId})`, errors);
-            bakedElements.push({
-              id: elId,
-              label,
-              classification: 'BAKED',
-              box,
-            });
-            continue;
-          }
-
-          let source = null;
-          let manualText = null;
-          if (classification === 'USER_DYNAMIC') {
-            source = typeof rawEl.source === 'string' ? rawEl.source.trim() : '';
-            if (!USER_DYNAMIC_SOURCES.has(source)) {
-              errors.push(`"${ctx}.source" for USER_DYNAMIC is invalid.`);
-            }
-          } else if (classification === 'EVENT_DYNAMIC') {
-            source = typeof rawEl.source === 'string' ? rawEl.source.trim() : '';
-            if (!EVENT_DYNAMIC_SOURCES.has(source)) {
-              errors.push(`"${ctx}.source" for EVENT_DYNAMIC is invalid.`);
-            }
-          } else if (classification === 'MANUAL_DYNAMIC') {
-            const rawManual = rawEl.text ?? rawEl.value;
-            manualText = typeof rawManual === 'string' ? rawManual.trim() : '';
-            if (!manualText || manualText.length > 128) {
-              errors.push(`"${ctx}" (MANUAL_DYNAMIC) requires explicit admin-configured "text" (1..128 chars).`);
-            }
-          }
-
-          const placementDefaults = {
-            fontFamily: rawEl.fontFamily,
-            fontSizePct: rawEl.fontSizePct,
-            fontSize: rawEl.fontSize,
-            fontWeight: rawEl.fontWeight,
-            letterSpacing: rawEl.letterSpacing,
-            color: rawEl.color,
-            align: rawEl.align,
-            baseline: rawEl.baseline,
-            rotateDeg: rawEl.rotateDeg,
-            fitText: rawEl.fitText,
-            prefix: rawEl.prefix,
-            suffix: rawEl.suffix,
-            padLength: rawEl.padLength,
-            uppercase: rawEl.uppercase,
-            dateFormat: rawEl.dateFormat,
-            placeholderText: rawEl.placeholderText,
-          };
-
-          const rawPlacements = rawEl.placements !== undefined ? rawEl.placements : [rawEl];
-          if (
-            !Array.isArray(rawPlacements) ||
-            rawPlacements.length === 0 ||
-            rawPlacements.length > MAX_PLACEMENTS_PER_ELEMENT
-          ) {
-            errors.push(`"${ctx}.placements" must contain 1 to ${MAX_PLACEMENTS_PER_ELEMENT} entries.`);
-            continue;
-          }
-
-          const validatedPlacements = rawPlacements
-            .map((p, pIdx) => validateDynamicPlacement(p, placementDefaults, `${ctx}(${elId})[${pIdx}]`, errors))
-            .filter(Boolean);
-
-          dynamicElements.push({
-            id: elId,
-            label,
-            classification,
-            source,
-            text: manualText,
-            fallbackValue: rawEl.fallbackValue !== undefined ? String(rawEl.fallbackValue).slice(0, 128) : '',
-            placements: validatedPlacements,
-          });
-        }
-      }
-
-      for (const baked of bakedElements) {
-        if (!baked.box) continue;
-        for (let i = 0; i < avatars.length; i++) {
-          if (boxesOverlap(avatars[i], baked.box)) {
-            errors.push(`Avatar placement [${i}] overlaps BAKED static artwork element "${baked.id}".`);
-          }
-        }
-        for (const dyn of dynamicElements) {
-          for (let pIdx = 0; pIdx < dyn.placements.length; pIdx++) {
-            if (boxesOverlap(dyn.placements[pIdx], baked.box)) {
-              errors.push(
-                `Dynamic element "${dyn.id}" placement [${pIdx}] overlaps BAKED static artwork element "${baked.id}".`
-              );
-            }
-          }
-        }
-      }
-    }
-
-    if (errors.length > 0) {
-      return { ok: false, blueprintId: effectiveId || folderName, errors };
-    }
-
+  if (!isPlainObject(parsed) || hasForbiddenKeys(parsed)) {
     return {
-      ok: true,
-      blueprint: Object.freeze({
-        id: effectiveId,
-        folderName,
-        dirPath: dirRealPath,
-        imageFilename,
-        imagePath: imageRealPath,
-        dimensions: Object.freeze({ width: realWidth, height: realHeight }),
-        avatar: avatars,
-        bakedElements,
-        dynamicElements,
-        placeholderCleanup,
-        requiredEventSources,
-        rejectIfAnyRequiredSourceMissing,
-      }),
+      ok: false,
+      errors: [`"${TICKET_DETAILS_FILENAME}" must be a plain JSON object without forbidden prototype keys.`],
     };
   }
 
-  async function listBlueprints() {
-    const rootRealPath = getRealRoot();
-    if (!rootRealPath) return [];
-    const entries = fs.readdirSync(rootRealPath, { withFileTypes: true });
-    const results = [];
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      if (entry.name.startsWith('.')) continue;
-      const dirRealPath = resolveContainedRealPath(rootRealPath, path.join(rootRealPath, entry.name));
-      if (!dirRealPath) continue;
-      results.push(await validateDirectory(dirRealPath, entry.name));
+  if (parsed.schemaVersion !== 2) {
+    errors.push(`"schemaVersion" must be 2 in "${TICKET_DETAILS_FILENAME}".`);
+  }
+
+  let realWidth = null;
+  let realHeight = null;
+  try {
+    const meta = await sharp(imageBuffer, { limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
+    if (meta.format !== 'png') {
+      errors.push(`"${imageFilename}" must be a valid PNG image (detected: ${meta.format ?? 'unknown'}).`);
     }
-    return results.sort((a, b) => {
-      const idA = a.ok ? a.blueprint.id : a.blueprintId;
-      const idB = b.ok ? b.blueprint.id : b.blueprintId;
-      return idA.localeCompare(idB);
+    if (!meta.width || !meta.height) {
+      errors.push(`"${imageFilename}" has unreadable pixel dimensions.`);
+    } else {
+      realWidth = meta.width;
+      realHeight = meta.height;
+    }
+  } catch (imgErr) {
+    errors.push(`"${imageFilename}" could not be decoded by Sharp: ${imgErr.message}`);
+  }
+
+  const imageCfg = parsed.image;
+  if (!isPlainObject(imageCfg)) {
+    errors.push('Missing required "image" configuration block in `details.json`.');
+  } else {
+    const declaredFile = String(imageCfg.filename ?? '').trim();
+    if (declaredFile !== TICKET_IMAGE_FILENAME) {
+      errors.push(`"image.filename" must be "${TICKET_IMAGE_FILENAME}".`);
+    }
+    const fmt = String(imageCfg.format ?? '').trim().toLowerCase();
+    if (fmt !== 'png') {
+      errors.push('"image.format" must be "png".');
+    }
+
+    const cfgW = imageCfg.width;
+    const cfgH = imageCfg.height;
+    if (!Number.isInteger(cfgW) || cfgW < 1 || cfgW > 10000 || !Number.isInteger(cfgH) || cfgH < 1 || cfgH > 10000) {
+      errors.push('"image.width" and "image.height" must be integers between 1 and 10000.');
+    } else if (realWidth !== null && realHeight !== null && (cfgW !== realWidth || cfgH !== realHeight)) {
+      errors.push(
+        `Configured dimensions (${cfgW}x${cfgH}) do not match actual PNG dimensions (${realWidth}x${realHeight}).`
+      );
+    }
+
+    const coord = imageCfg.coordinateSystem;
+    if (
+      !isPlainObject(coord) ||
+      coord.unit !== 'percent' ||
+      coord.origin !== 'top-left' ||
+      !Array.isArray(coord.range) ||
+      coord.range[0] !== 0 ||
+      coord.range[1] !== 100
+    ) {
+      errors.push('"image.coordinateSystem" must specify unit="percent", origin="top-left", range=[0, 100].');
+    }
+
+    if (!isPlainObject(imageCfg.preservation) || imageCfg.preservation.preserveOriginalArtwork !== true) {
+      errors.push('"image.preservation.preserveOriginalArtwork" must be explicitly enabled (`true`).');
+    }
+  }
+
+  const eventConfig = validateAndNormalizeEventConfig(parsed.event, errors);
+
+  let avatars = [];
+  if (parsed.avatar === undefined || parsed.avatar === null) {
+    errors.push('Missing required "avatar" configuration.');
+  } else {
+    const rawAvatars = Array.isArray(parsed.avatar) ? parsed.avatar : [parsed.avatar];
+    if (rawAvatars.length === 0 || rawAvatars.length > 5) {
+      errors.push('"avatar" must contain 1 to 5 placements.');
+    } else {
+      avatars = rawAvatars.map((av, i) => validateAvatarPlacement(av, `avatar[${i}]`, errors)).filter(Boolean);
+    }
+  }
+
+  let placeholderCleanup = {
+    enabled: true,
+    method: 'background-aware-local-cleanup',
+    failIfUnidentified: true,
+  };
+  if (parsed.placeholderCleanup !== undefined) {
+    if (!isPlainObject(parsed.placeholderCleanup)) {
+      errors.push('"placeholderCleanup" must be an object.');
+    } else {
+      const enabled = parsed.placeholderCleanup.enabled !== false;
+      const method = String(parsed.placeholderCleanup.method ?? 'background-aware-local-cleanup').trim();
+      if (enabled && method !== 'background-aware-local-cleanup') {
+        errors.push('"placeholderCleanup.method" must be "background-aware-local-cleanup".');
+      }
+      placeholderCleanup = {
+        enabled,
+        method: enabled ? method : 'none',
+        failIfUnidentified: parsed.placeholderCleanup.failIfUnidentified !== false,
+      };
+    }
+  }
+
+  const bakedElements = [];
+  const dynamicElements = [];
+  const seenIds = new Set();
+
+  if (!Array.isArray(parsed.textElements) || parsed.textElements.length === 0) {
+    errors.push('Missing required non-empty "textElements" inventory declaring every visible text element.');
+  } else if (parsed.textElements.length > MAX_TEXT_ELEMENTS) {
+    errors.push(`"textElements" exceeds maximum ${MAX_TEXT_ELEMENTS} entries.`);
+  } else {
+    for (let i = 0; i < parsed.textElements.length; i++) {
+      const rawEl = parsed.textElements[i];
+      const ctx = `textElements[${i}]`;
+      if (!isPlainObject(rawEl)) {
+        errors.push(`"${ctx}" must be an object.`);
+        continue;
+      }
+
+      const elId = typeof rawEl.id === 'string' ? rawEl.id.trim() : '';
+      if (!ELEMENT_ID_RE.test(elId)) {
+        errors.push(`"${ctx}.id" must match [a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}.`);
+        continue;
+      }
+      if (seenIds.has(elId)) {
+        errors.push(`Duplicate text element id "${elId}".`);
+        continue;
+      }
+      seenIds.add(elId);
+
+      const label = typeof rawEl.label === 'string' ? sanitizeCleanString(rawEl.label, 160) : '';
+      if (!label) {
+        errors.push(`"${ctx}.label" must describe the text element.`);
+      }
+
+      const classification = typeof rawEl.classification === 'string' ? rawEl.classification.trim() : '';
+      if (!VALID_CLASSIFICATIONS.has(classification)) {
+        errors.push(
+          `"${ctx}.classification" ("${classification}") must be one of: BAKED, EVENT_DYNAMIC, USER_DYNAMIC, MANUAL_DYNAMIC.`
+        );
+        continue;
+      }
+
+      if (classification === 'BAKED') {
+        const box = extractBox(rawEl, `${ctx}(${elId})`, errors);
+        bakedElements.push({
+          id: elId,
+          label,
+          classification: 'BAKED',
+          box,
+        });
+        continue;
+      }
+
+      let source = null;
+      let manualText = null;
+      if (classification === 'USER_DYNAMIC') {
+        source = typeof rawEl.source === 'string' ? rawEl.source.trim() : '';
+        if (!USER_DYNAMIC_SOURCES.has(source)) {
+          errors.push(`"${ctx}.source" ("${source}") is not a supported USER_DYNAMIC source.`);
+        }
+      } else if (classification === 'EVENT_DYNAMIC') {
+        source = typeof rawEl.source === 'string' ? rawEl.source.trim() : '';
+        if (!isSupportedV2EventSource(source)) {
+          errors.push(`"${ctx}.source" ("${source}") is not a supported EVENT_DYNAMIC source.`);
+        } else if (eventConfig) {
+          const configuredVal = resolveEventFieldValue(eventConfig, source);
+          if (!configuredVal || configuredVal.length === 0) {
+            errors.push(`"${ctx}" requires non-empty "${source}" configured in \`details.json\` \`event\`.`);
+          }
+        }
+      } else if (classification === 'MANUAL_DYNAMIC') {
+        const rawManual = rawEl.text ?? rawEl.value;
+        manualText = typeof rawManual === 'string' ? sanitizeCleanString(rawManual, 256) : '';
+        if (!manualText) {
+          errors.push(`"${ctx}" (MANUAL_DYNAMIC) requires explicit configured "text".`);
+        }
+      }
+
+      const placementDefaults = {
+        fontFamily: rawEl.fontFamily,
+        fontSizePct: rawEl.fontSizePct,
+        fontSize: rawEl.fontSize,
+        fontWeight: rawEl.fontWeight,
+        letterSpacing: rawEl.letterSpacing,
+        color: rawEl.color,
+        align: rawEl.align,
+        baseline: rawEl.baseline,
+        rotateDeg: rawEl.rotateDeg,
+        fitText: rawEl.fitText,
+        prefix: rawEl.prefix,
+        suffix: rawEl.suffix,
+        padLength: rawEl.padLength,
+        uppercase: rawEl.uppercase,
+        dateFormat: rawEl.dateFormat,
+        placeholderText: rawEl.placeholderText,
+      };
+
+      const rawPlacements = rawEl.placements !== undefined ? rawEl.placements : [rawEl];
+      if (
+        !Array.isArray(rawPlacements) ||
+        rawPlacements.length === 0 ||
+        rawPlacements.length > MAX_PLACEMENTS_PER_ELEMENT
+      ) {
+        errors.push(`"${ctx}.placements" must contain 1 to ${MAX_PLACEMENTS_PER_ELEMENT} entries.`);
+        continue;
+      }
+
+      const validatedPlacements = rawPlacements
+        .map((p, pIdx) => validateDynamicPlacement(p, placementDefaults, `${ctx}(${elId})[${pIdx}]`, errors))
+        .filter(Boolean);
+
+      dynamicElements.push({
+        id: elId,
+        label,
+        classification,
+        source,
+        text: manualText,
+        fallbackValue: '',
+        placements: validatedPlacements,
+      });
+    }
+  }
+
+  // Enforce BAKED non-overlap across all avatars and dynamic placements
+  for (const baked of bakedElements) {
+    if (!baked.box) continue;
+    for (let i = 0; i < avatars.length; i++) {
+      if (boxesOverlap(avatars[i], baked.box)) {
+        errors.push(`Avatar placement [${i}] overlaps BAKED static artwork element "${baked.id}".`);
+      }
+    }
+    for (const dyn of dynamicElements) {
+      for (let pIdx = 0; pIdx < dyn.placements.length; pIdx++) {
+        if (boxesOverlap(dyn.placements[pIdx], baked.box)) {
+          errors.push(
+            `Dynamic element "${dyn.id}" placement [${pIdx}] overlaps BAKED static artwork element "${baked.id}".`
+          );
+        }
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  const imageSha256 = crypto.createHash('sha256').update(imageBuffer).digest('hex');
+  const detailsSha256 = crypto.createHash('sha256').update(detailsJson, 'utf8').digest('hex');
+
+  return {
+    ok: true,
+    imageBuffer,
+    detailsJson,
+    imageSha256,
+    detailsSha256,
+    blueprint: Object.freeze({
+      id: 'active-ticket-blueprint',
+      schemaVersion: 2,
+      imageFilename,
+      imagePath,
+      dimensions: Object.freeze({ width: realWidth, height: realHeight }),
+      event: eventConfig,
+      avatar: avatars,
+      bakedElements,
+      dynamicElements,
+      placeholderCleanup,
+    }),
+  };
+}
+
+/**
+ * Validates an immutable SQLite snapshot record in memory, checking SHA-256 digests and schema integrity.
+ */
+export async function validateBlueprintSnapshot(snapshot) {
+  if (!snapshot || !Buffer.isBuffer(snapshot.imagePng) || typeof snapshot.detailsJson !== 'string') {
+    return { ok: false, errors: ['Ticket blueprint snapshot is missing or incomplete.'] };
+  }
+
+  const actualImgSha = crypto.createHash('sha256').update(snapshot.imagePng).digest('hex');
+  const actualDetailsSha = crypto.createHash('sha256').update(snapshot.detailsJson, 'utf8').digest('hex');
+  if (snapshot.imageSha256 && snapshot.imageSha256 !== actualImgSha) {
+    return { ok: false, errors: ['Ticket blueprint snapshot PNG integrity check (SHA-256) failed.'] };
+  }
+  if (snapshot.detailsSha256 && snapshot.detailsSha256 !== actualDetailsSha) {
+    return { ok: false, errors: ['Ticket blueprint snapshot JSON integrity check (SHA-256) failed.'] };
+  }
+
+  return validateDetailsAndImageBuffer({
+    imageBuffer: snapshot.imagePng,
+    detailsJson: snapshot.detailsJson,
+    imageFilename: TICKET_IMAGE_FILENAME,
+  });
+}
+
+/**
+ * Legacy read-only parser preserved strictly for pre-migration historical lotteries lacking a snapshot row.
+ * Never used for new lotteries or fallback substitution.
+ */
+async function loadLegacyBlueprintDirectory(dirRealPath, requestedId) {
+  const errors = [];
+  const jsonRealPath = resolveContainedRealPath(dirRealPath, path.join(dirRealPath, 'blueprint.json'));
+  if (!jsonRealPath || !fs.statSync(jsonRealPath).isFile()) {
+    return { ok: false, blueprintId: requestedId, errors: [`Missing legacy "blueprint.json" for "${requestedId}".`] };
+  }
+  const rawJson = fs.readFileSync(jsonRealPath, 'utf8');
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err) {
+    return { ok: false, blueprintId: requestedId, errors: [`Invalid legacy JSON: ${err.message}`] };
+  }
+  if (!isPlainObject(parsed) || hasForbiddenKeys(parsed)) {
+    return { ok: false, blueprintId: requestedId, errors: ['Legacy blueprint JSON rejected by security checks.'] };
+  }
+
+  const isSchemaV1 = parsed.schemaVersion === 1 || isPlainObject(parsed.dynamicFields);
+  const imageFilename = String(parsed.imageFilename ?? parsed.image ?? '').trim();
+  if (!SAFE_BASENAME_RE.test(imageFilename) || !imageFilename.toLowerCase().endsWith('.png')) {
+    return { ok: false, blueprintId: requestedId, errors: ['Invalid legacy image filename.'] };
+  }
+  const imageRealPath = resolveContainedRealPath(dirRealPath, path.join(dirRealPath, imageFilename));
+  if (!imageRealPath || !fs.statSync(imageRealPath).isFile()) {
+    return { ok: false, blueprintId: requestedId, errors: [`Missing legacy artwork "${imageFilename}".`] };
+  }
+
+  const imageBuffer = fs.readFileSync(imageRealPath);
+  const meta = await sharp(imageBuffer, { limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
+  const realWidth = meta.width;
+  const realHeight = meta.height;
+
+  const scaleFactor = isSchemaV1 && parsed.coordinateSystem?.range === '0..1' ? 100 : 1;
+  const avatars = [];
+  const dynamicElements = [];
+  const bakedElements = [];
+
+  if (isSchemaV1 && isPlainObject(parsed.dynamicFields)) {
+    for (const [key, rawField] of Object.entries(parsed.dynamicFields)) {
+      if (!isPlainObject(rawField)) continue;
+      const src = String(rawField.source ?? '').trim();
+      if (key === 'userAvatar' || key === 'avatar' || src === 'discord.userAvatar') {
+        const av = validateAvatarPlacement(rawField, `dynamicFields.${key}`, errors, { scaleFactor });
+        if (av) avatars.push(av);
+        continue;
+      }
+      const cls = LEGACY_EVENT_DYNAMIC_SOURCES.has(src)
+        ? 'EVENT_DYNAMIC'
+        : LEGACY_USER_DYNAMIC_SOURCES.has(src)
+          ? 'USER_DYNAMIC'
+          : null;
+      if (!cls) continue;
+      const isHostBox = src === 'event.hostName' && !parsed.staticText?.some((s) => /hosted by/i.test(String(s.value)));
+      const p = validateDynamicPlacement(
+        rawField,
+        isHostBox && !rawField.prefix ? { prefix: 'HOSTED BY: ' } : {},
+        `dynamicFields.${key}`,
+        errors,
+        { scaleFactor }
+      );
+      if (p) {
+        dynamicElements.push({
+          id: key,
+          label: key,
+          classification: cls,
+          source: src,
+          text: null,
+          fallbackValue: '',
+          placements: [p],
+        });
+      }
+    }
+  } else {
+    const rawAvatars = Array.isArray(parsed.avatar) ? parsed.avatar : parsed.avatar ? [parsed.avatar] : [];
+    for (let i = 0; i < rawAvatars.length; i++) {
+      const av = validateAvatarPlacement(rawAvatars[i], `avatar[${i}]`, errors);
+      if (av) avatars.push(av);
+    }
+    for (const rawEl of parsed.textElements ?? []) {
+      if (!isPlainObject(rawEl)) continue;
+      if (rawEl.classification === 'BAKED') {
+        bakedElements.push({ id: String(rawEl.id ?? 'baked'), label: String(rawEl.label ?? ''), classification: 'BAKED', box: extractBox(rawEl, 'baked', errors) });
+        continue;
+      }
+      const rawPlacements = rawEl.placements ?? [rawEl];
+      const placements = rawPlacements.map((p, idx) => validateDynamicPlacement(p, rawEl, `${rawEl.id}[${idx}]`, errors)).filter(Boolean);
+      dynamicElements.push({
+        id: String(rawEl.id ?? 'el'),
+        label: String(rawEl.label ?? ''),
+        classification: rawEl.classification,
+        source: rawEl.source ?? null,
+        text: rawEl.text ?? null,
+        fallbackValue: rawEl.fallbackValue ?? '',
+        placements,
+      });
+    }
+  }
+
+  if (errors.length > 0 || avatars.length === 0) {
+    return { ok: false, blueprintId: requestedId, errors: errors.length ? errors : ['Legacy blueprint incomplete.'] };
+  }
+
+  return {
+    ok: true,
+    imageBuffer,
+    blueprint: Object.freeze({
+      id: requestedId,
+      schemaVersion: isSchemaV1 ? 1 : 0,
+      imageFilename,
+      imagePath: imageRealPath,
+      dimensions: Object.freeze({ width: realWidth, height: realHeight }),
+      event: null,
+      avatar: avatars,
+      bakedElements,
+      dynamicElements,
+      placeholderCleanup: parsed.placeholderCleanup
+        ? {
+            enabled: true,
+            method: String(parsed.placeholderCleanup.method ?? 'background-aware-local-cleanup'),
+            failIfUnidentified: false,
+          }
+        : { enabled: false, method: 'none', failIfUnidentified: false },
+    }),
+  };
+}
+
+/**
+ * Single-blueprint loader reading ONLY:
+ * - `assets/ticket-blueprint/ticket_blueprint.png`
+ * - `assets/ticket-blueprint/details.json`
+ * Preserves optional legacy read-only loading strictly when resolving pre-migration lotteries lacking DB snapshots.
+ */
+export function createTicketBlueprintLoader({
+  blueprintDir = DEFAULT_TICKET_BLUEPRINT_DIR,
+  legacyBlueprintsRoot = DEFAULT_LEGACY_BLUEPRINTS_ROOT,
+} = {}) {
+  const resolvedDir = path.resolve(blueprintDir);
+  const resolvedLegacyRoot = legacyBlueprintsRoot ? path.resolve(legacyBlueprintsRoot) : null;
+
+  async function loadAndValidate() {
+    if (!fs.existsSync(resolvedDir)) {
+      return {
+        ok: false,
+        errors: [
+          `Blueprint folder \`assets/ticket-blueprint/\` does not exist. Add \`${TICKET_IMAGE_FILENAME}\` and \`${TICKET_DETAILS_FILENAME}\`.`,
+        ],
+      };
+    }
+
+    const dirStat = fs.lstatSync(resolvedDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      return {
+        ok: false,
+        errors: ['`assets/ticket-blueprint/` must be a real directory (not a symlink or file).'],
+      };
+    }
+    const dirRealPath = fs.realpathSync(resolvedDir);
+
+    const detailsCandidate = path.join(dirRealPath, TICKET_DETAILS_FILENAME);
+    const detailsRealPath = resolveContainedRealPath(dirRealPath, detailsCandidate);
+    if (!detailsRealPath || !fs.lstatSync(detailsRealPath).isFile() || fs.lstatSync(detailsRealPath).isSymbolicLink()) {
+      return {
+        ok: false,
+        errors: [`Missing required configuration file \`assets/ticket-blueprint/${TICKET_DETAILS_FILENAME}\`.`],
+      };
+    }
+
+    const detailsStat = fs.statSync(detailsRealPath);
+    if (detailsStat.size > MAX_JSON_BYTES) {
+      return {
+        ok: false,
+        errors: [`"${TICKET_DETAILS_FILENAME}" exceeds ${MAX_JSON_BYTES} byte limit.`],
+      };
+    }
+
+    const imageCandidate = path.join(dirRealPath, TICKET_IMAGE_FILENAME);
+    const imageRealPath = resolveContainedRealPath(dirRealPath, imageCandidate);
+    if (!imageRealPath || !fs.lstatSync(imageRealPath).isFile() || fs.lstatSync(imageRealPath).isSymbolicLink()) {
+      return {
+        ok: false,
+        errors: [`Missing required master image \`assets/ticket-blueprint/${TICKET_IMAGE_FILENAME}\`.`],
+      };
+    }
+
+    const imageStat = fs.statSync(imageRealPath);
+    if (imageStat.size > MAX_IMAGE_BYTES) {
+      return {
+        ok: false,
+        errors: [`"${TICKET_IMAGE_FILENAME}" exceeds ${MAX_IMAGE_BYTES} bytes.`],
+      };
+    }
+
+    const detailsJson = fs.readFileSync(detailsRealPath, 'utf8');
+    const imageBuffer = fs.readFileSync(imageRealPath);
+
+    return validateDetailsAndImageBuffer({
+      imageBuffer,
+      detailsJson,
+      imageFilename: TICKET_IMAGE_FILENAME,
+      imagePath: imageRealPath,
     });
   }
 
-  async function validateBlueprint(rawId) {
-    const blueprintId = String(rawId ?? '').trim();
-    if (!BLUEPRINT_ID_RE.test(blueprintId)) {
+  async function validateLegacyBlueprint(rawBlueprintId) {
+    const bpId = String(rawBlueprintId ?? '').trim();
+    if (!resolvedLegacyRoot || !BLUEPRINT_ID_RE.test(bpId) || !fs.existsSync(resolvedLegacyRoot)) {
       return {
         ok: false,
-        blueprintId,
-        errors: ['Invalid blueprint ID. Use 1–64 lowercase letters, digits, hyphens, or underscores.'],
+        errors: [`Legacy blueprint "${bpId}" for this historical lottery is no longer available on disk.`],
       };
     }
-
-    const rootRealPath = getRealRoot();
-    if (!rootRealPath) {
-      return {
-        ok: false,
-        blueprintId,
-        errors: ['Blueprints directory does not exist (`assets/ticket-blueprints/`).'],
-      };
+    const rootStat = fs.lstatSync(resolvedLegacyRoot);
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+      return { ok: false, errors: ['Legacy blueprint directory is invalid.'] };
     }
+    const rootReal = fs.realpathSync(resolvedLegacyRoot);
 
-    // Check direct folder match first, then scan validated blueprint folders by declared blueprintId
-    const directDir = resolveContainedRealPath(rootRealPath, path.join(rootRealPath, blueprintId));
+    const directDir = resolveContainedRealPath(rootReal, path.join(rootReal, bpId));
     if (directDir && fs.statSync(directDir).isDirectory()) {
-      const directRes = await validateDirectory(directDir, blueprintId);
-      if (directRes.ok || directRes.blueprintId === blueprintId) {
-        return directRes;
+      return loadLegacyBlueprintDirectory(directDir, bpId);
+    }
+
+    for (const entry of fs.readdirSync(rootReal, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const subDir = resolveContainedRealPath(rootReal, path.join(rootReal, entry.name));
+      if (!subDir) continue;
+      const jsonPath = resolveContainedRealPath(subDir, path.join(subDir, 'blueprint.json'));
+      if (!jsonPath) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+        if (String(parsed.blueprintId ?? parsed.id ?? '').trim() === bpId) {
+          return loadLegacyBlueprintDirectory(subDir, bpId);
+        }
+      } catch {
+        // Ignore broken legacy directories unrelated to requested ID
       }
     }
 
-    const all = await listBlueprints();
-    const matched = all.find((item) =>
-      item.ok ? item.blueprint.id === blueprintId : item.blueprintId === blueprintId
-    );
-    if (matched) return matched;
-
     return {
       ok: false,
-      blueprintId,
-      errors: [`Blueprint "${blueprintId}" was not found inside ticket-blueprints.`],
+      errors: [`Recorded legacy blueprint "${bpId}" was not found and will NOT fall back to the new global ticket.`],
     };
   }
 
   return Object.freeze({
-    blueprintsRoot: resolvedRoot,
-    validateBlueprint,
-    listBlueprints,
+    blueprintDir: resolvedDir,
+    legacyBlueprintsRoot: resolvedLegacyRoot,
+    loadAndValidate,
+    validateSnapshot: validateBlueprintSnapshot,
+    validateLegacyBlueprint,
   });
 }
+
+// Re-export under previous factory name alias for minimal churn if referenced in utilities
+export const createBlueprintRegistry = createTicketBlueprintLoader;
 ```
 
 #### `src/services/ticketRenderer.js`
@@ -3785,7 +4417,7 @@ function formatPlacementValue(rawText, placement) {
   if (placement.uppercase) {
     combined = combined.toUpperCase();
   }
-  return combined.slice(0, 128);
+  return combined.slice(0, 256);
 }
 
 function mapAlignToAnchor(align) {
@@ -3825,11 +4457,18 @@ async function fetchSafeAvatarBuffer(rawAvatarUrl, fetchImpl) {
 }
 
 /**
- * Removes printed `{PLACEHOLDER}` ink components locally inside configured boxes while
+ * Removes printed `{PLACEHOLDER}` ink components locally inside explicitly configured boxes while
  * protecting nearby static labels/dividers/frames and restoring textured parchment via
- * iterative neighborhood diffusion (onion-peel inpainting). Never modifies disk artwork.
+ * iterative neighborhood diffusion (onion-peel inpainting). Fails closed if a declared placeholder
+ * cannot be identified in its region when `failIfUnidentified` is enabled.
  */
-async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dynamicElements) {
+async function cleanPlaceholderGlyphsInMemory(
+  bgBuffer,
+  imgWidth,
+  imgHeight,
+  dynamicElements,
+  { failIfUnidentified = true } = {}
+) {
   const { data, info } = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
     .ensureAlpha()
     .raw()
@@ -3844,10 +4483,10 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
     return (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
   };
 
-  // Collect global mask of ONLY literal placeholder glyph components across boxes
   const cleanMask = new Uint8Array(w * h);
   const protectedMask = new Uint8Array(w * h);
   const placementOverrides = new Map();
+  const unidentifiedErrors = [];
 
   for (const el of dynamicElements) {
     for (const p of el.placements) {
@@ -3943,7 +4582,7 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
           c.pixels.some(([cx, cy]) => cx >= x0 && cx < x1 && cy >= y0 && cy < y1)
       );
 
-      // Keep dominant inline band when an adjacent static label overlaps slightly (e.g. TICKET NO.)
+      // Keep dominant inline band when an adjacent static label sits nearby
       let keptComps = candidateComps;
       const isRotatedVertical = Math.abs(p.rotateDeg % 180) === 90;
       if (!isRotatedVertical && candidateComps.length > 2) {
@@ -3968,7 +4607,7 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
         }
       }
 
-      // Separate tiny leading static punctuation fragments on left-aligned inline fields (e.g. "N:")
+      // Separate tiny leading static punctuation fragments on left-aligned inline fields
       if (!isRotatedVertical && p.align === 'left' && keptComps.length > 3) {
         const sortedX = [...keptComps].sort((a, b) => a.minX - b.minX);
         const splitIdx = sortedX.findIndex((c, idx) => idx > 0 && c.minX - sortedX[idx - 1].maxX > 12);
@@ -3977,8 +4616,7 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
         }
       }
 
-      // Rescue low baseline underscores/descenders (e.g. `_` in `{EVENT_TITLE}`) that fall horizontally
-      // inside the kept placeholder span and within <= 14px immediately below the placeholder line
+      // Rescue low baseline underscores/descenders (e.g. `_`) inside the kept horizontal span
       if (!isRotatedVertical && keptComps.length > 0) {
         const kMinX = Math.min(...keptComps.map((c) => c.minX));
         const kMaxX = Math.max(...keptComps.map((c) => c.maxX));
@@ -4000,6 +4638,15 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
             keptComps.push(c);
           }
         }
+      }
+
+      if (keptComps.length === 0) {
+        if (failIfUnidentified) {
+          unidentifiedErrors.push(
+            `Placeholder "${p.placeholderText}" for element "${el.id}" could not be safely identified inside region (${p.x}%, ${p.y}%, ${p.width}%, ${p.height}%).`
+          );
+        }
+        continue;
       }
 
       const keptSet = new Set(keptComps);
@@ -4037,7 +4684,6 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
         }
       }
 
-      // Record refined inline placement center if static prefix was cleanly skipped
       if (Number.isFinite(cleanedMinX) && !isRotatedVertical && p.align === 'left') {
         placementOverrides.set(p, {
           leftPx: Math.max(x0, cleanedMinX),
@@ -4046,6 +4692,10 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
         });
       }
     }
+  }
+
+  if (unidentifiedErrors.length > 0) {
+    throw new Error(unidentifiedErrors.join(' '));
   }
 
   // Onion-peel texture-preserving restoration from clean parchment neighbors
@@ -4086,7 +4736,6 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
       }
 
       if (weightSum > 0) {
-        // Subtle deterministic grain matches paper fiber variance without flat patches
         const grain = (((x * 37 + y * 73) & 3) - 1.5) * 1.1;
         const pOff = idx * 4;
         pixels[pOff] = Math.min(255, Math.max(0, Math.round(sumR / weightSum + grain)));
@@ -4131,14 +4780,27 @@ async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, 
   }
 
   let maskShapeSvg;
+  let borderShapeSvg = '';
+  const border = avatarPlacement.border;
+  const inset = border ? border.widthPx / 2 : 0;
+
   if (avatarPlacement.shape === 'circle') {
     const r = targetW / 2;
     maskShapeSvg = `<circle cx="${r}" cy="${r}" r="${r}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<circle cx="${r}" cy="${r}" r="${Math.max(1, r - inset)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
   } else if (avatarPlacement.shape === 'rounded') {
     const radiusPx = Math.round((Math.min(targetW, targetH) * avatarPlacement.borderRadiusPct) / 100);
     maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" rx="${radiusPx}" ry="${radiusPx}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" rx="${radiusPx}" ry="${radiusPx}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
   } else {
     maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
   }
 
   const maskSvg = Buffer.from(
@@ -4170,21 +4832,32 @@ async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, 
       .toBuffer();
   }
 
-  const clippedBuffer = await sharp(baseLayer)
-    .composite([{ input: maskSvg, blend: 'dest-in' }])
-    .png()
-    .toBuffer();
+  const compositeSteps = [{ input: maskSvg, blend: 'dest-in' }];
+  if (borderShapeSvg) {
+    compositeSteps.push({
+      input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">${borderShapeSvg}</svg>`),
+      blend: 'over',
+    });
+  }
+
+  const clippedBuffer = await sharp(baseLayer).composite(compositeSteps).png().toBuffer();
 
   return { input: clippedBuffer, left, top };
 }
 
-function resolveDynamicRawValue(element, placement, { user, ticketNumber, claimedAtMs, eventContext }) {
+function resolveDynamicRawValue(element, placement, { blueprint, user, ticketNumber, claimedAtMs, eventContext }) {
   if (element.classification === 'MANUAL_DYNAMIC') {
     return element.text ?? '';
   }
 
   if (element.classification === 'USER_DYNAMIC') {
     const userMap = {
+      'user.username': user?.username ?? user?.displayName ?? user?.id ?? 'Member',
+      'user.displayName': user?.displayName ?? user?.username ?? user?.id ?? 'Member',
+      'user.id': String(user?.id ?? ''),
+      'ticket.number': String(ticketNumber),
+      'ticket.claimDate': formatClaimDateForPlacement(claimedAtMs, placement.dateFormat),
+      // Legacy aliases (for historical pre-migration tickets only)
       username: user?.username ?? user?.displayName ?? user?.id ?? 'Member',
       'discord.username': user?.username ?? user?.displayName ?? user?.id ?? 'Member',
       displayName: user?.displayName ?? user?.username ?? user?.id ?? 'Member',
@@ -4192,7 +4865,6 @@ function resolveDynamicRawValue(element, placement, { user, ticketNumber, claime
       userId: String(user?.id ?? ''),
       'discord.userId': String(user?.id ?? ''),
       ticketNumber: String(ticketNumber),
-      'ticket.number': String(ticketNumber),
       claimDate: formatClaimDateForPlacement(claimedAtMs, placement.dateFormat),
       'ticket.claimedAtDisplay': formatClaimDateForPlacement(claimedAtMs, placement.dateFormat),
     };
@@ -4201,6 +4873,25 @@ function resolveDynamicRawValue(element, placement, { user, ticketNumber, claime
 
   if (element.classification === 'EVENT_DYNAMIC') {
     const src = element.source ?? '';
+    // Primary source of truth: immutable details.json `event` object (no automatic Discord guild/date fallback!)
+    if (blueprint?.event) {
+      if (src === 'event.date' || src === 'event.displayDate') {
+        return blueprint.event.date ?? blueprint.event.displayDate ?? '';
+      }
+      if (src === 'event.time' || src === 'event.displayTime') {
+        return blueprint.event.time ?? blueprint.event.displayTime ?? '';
+      }
+      if (src.startsWith('event.custom.')) {
+        const key = src.slice('event.custom.'.length);
+        return blueprint.event.customFields?.[key] ?? '';
+      }
+      if (src.startsWith('event.')) {
+        const key = src.slice('event.'.length);
+        return blueprint.event[key] ?? '';
+      }
+    }
+
+    // Legacy eventContext support strictly for pre-migration historical lotteries lacking `blueprint.event`
     const shortKey = src.startsWith('event.') ? src.slice(6) : src;
     const val = eventContext?.[src] ?? eventContext?.[shortKey] ?? element.fallbackValue ?? '';
     return String(val);
@@ -4240,7 +4931,6 @@ async function fitTextSize({ safeText, placement, initialFontSize, availFlowPx, 
       fontSize = Math.max(10, Math.floor(fontSize * ratio));
     }
   } catch {
-    // Fallback heuristic if probe fails on unusual blank glyphs
     const estWidth = safeText.length * fontSize * 0.62;
     if (estWidth > availFlowPx) {
       fontSize = Math.max(10, Math.floor((fontSize * availFlowPx) / estWidth));
@@ -4305,9 +4995,7 @@ async function buildTextOverlayItem(clipId, rawValue, placement, overrideBox, im
     ` dominant-baseline="${baseline}"` +
     `${transformAttr}>${safeText}</text>`;
 
-  // When shrink-to-fit already guaranteed non-overflowing fit, skip tight box clip so tall
-  // cursive ascenders/descenders are never clipped; otherwise hard-clip to declared box
-  if (placement.fitText === 'shrink-to-fit' || isRotatedVertical) {
+  if (placement.fitText === 'shrink-to-fit' || placement.fitText === 'none' || isRotatedVertical) {
     return { clipDef: '', textNode: textEl };
   }
 
@@ -4323,34 +5011,62 @@ async function buildTextOverlayItem(clipId, rawValue, placement, overrideBox, im
 }
 
 /**
- * Renders a personalized ticket PNG over the user's untouched original blueprint artwork
- * (preserving exact dimensions & aspect ratio), running background-aware placeholder cleanup
- * when configured, auto-fitting text cleanly, and compositing clipped avatar + SVG layers.
+ * Renders a personalized ticket PNG over an untouched PNG buffer (`imageBuffer` or disk fallback),
+ * preserving exact dimensions & aspect ratio, running background-aware placeholder cleanup
+ * when enabled, auto-fitting text cleanly, and compositing clipped avatar + SVG overlays.
  */
 export async function renderTicketFromBlueprint({
   blueprint,
+  imageBuffer = null,
   user,
   ticketNumber,
   claimedAtMs = Date.now(),
   eventContext = {},
   fetchImpl = globalThis.fetch,
 }) {
-  let bgBuffer = await fs.readFile(blueprint.imagePath);
+  let bgBuffer = Buffer.isBuffer(imageBuffer)
+    ? imageBuffer
+    : await fs.readFile(blueprint.imagePath);
+
   const bgMeta = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
   const imgWidth = bgMeta.width;
   const imgHeight = bgMeta.height;
+  if (imgWidth !== blueprint.dimensions.width || imgHeight !== blueprint.dimensions.height) {
+    throw new Error(
+      `Blueprint image dimensions (${imgWidth}x${imgHeight}) do not match configured dimensions (${blueprint.dimensions.width}x${blueprint.dimensions.height}).`
+    );
+  }
 
   let placementOverrides = new Map();
-  if (blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup') {
+  const hasAnyPlaceholder = blueprint.dynamicElements.some((el) =>
+    el.placements.some((p) => Boolean(p.placeholderText))
+  );
+  if (
+    hasAnyPlaceholder &&
+    blueprint.placeholderCleanup?.enabled !== false &&
+    blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup'
+  ) {
     const bgHash = crypto.createHash('sha256').update(bgBuffer).digest('hex');
-    const cacheKey = `${blueprint.id}:${bgHash}`;
+    const boxesHash = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify(
+          blueprint.dynamicElements.map((el) =>
+            el.placements.map((p) => [p.x, p.y, p.width, p.height, p.placeholderText ?? '', p.align, p.rotateDeg])
+          )
+        )
+      )
+      .digest('hex')
+      .slice(0, 16);
+    const cacheKey = `${blueprint.id}:${bgHash}:${boxesHash}:${blueprint.placeholderCleanup.failIfUnidentified !== false}`;
     let cached = cleanedBgCache.get(cacheKey);
     if (!cached) {
       cached = await cleanPlaceholderGlyphsInMemory(
         bgBuffer,
         imgWidth,
         imgHeight,
-        blueprint.dynamicElements
+        blueprint.dynamicElements,
+        { failIfUnidentified: blueprint.placeholderCleanup?.failIfUnidentified !== false }
       );
       if (cleanedBgCache.size >= MAX_CLEAN_CACHE) {
         const oldestKey = cleanedBgCache.keys().next().value;
@@ -4386,6 +5102,7 @@ export async function renderTicketFromBlueprint({
     if (element.classification === 'BAKED') continue;
     for (const placement of element.placements) {
       const rawValue = resolveDynamicRawValue(element, placement, {
+        blueprint,
         user,
         ticketNumber,
         claimedAtMs,
@@ -4434,16 +5151,21 @@ export async function renderTicketFromBlueprint({
 #### `src/services/ticketDelivery.js`
 
 ```javascript
-import { DEFAULT_TRIAL_TICKET_PATH, buildLotteryTicketPayload } from '../ui/lotteryView.js';
+import { buildLotteryTicketPayload } from '../ui/lotteryView.js';
 import { renderTicketFromBlueprint } from './ticketRenderer.js';
-import { createBlueprintRegistry } from './ticketBlueprintRegistry.js';
+import {
+  createTicketBlueprintLoader,
+  validateBlueprintSnapshot,
+} from './ticketBlueprintRegistry.js';
 
 /**
- * Resolves user display metadata and Discord CDN avatar URL safely for ticket rendering.
+ * Resolves distinct Discord username, displayName, and CDN avatar URL for ticket rendering.
  */
 export function extractTicketUserProfile({ author, member }) {
-  const username =
+  const displayName =
     member?.displayName ?? author?.globalName ?? author?.username ?? author?.id ?? 'Member';
+  const username =
+    author?.username ?? author?.globalName ?? member?.displayName ?? author?.id ?? 'Member';
   const avatarURL =
     member?.displayAvatarURL?.({ extension: 'png', size: 256 }) ??
     author?.displayAvatarURL?.({ extension: 'png', size: 256 }) ??
@@ -4451,20 +5173,16 @@ export function extractTicketUserProfile({ author, member }) {
   return {
     id: author?.id ?? member?.id ?? '',
     username,
-    displayName: member?.displayName ?? username,
+    displayName,
     avatarURL,
   };
 }
 
 /**
- * Resolves guild, lottery, and configured event metadata for dynamic ticket fields.
+ * Resolves legacy pre-migration event context strictly for historical lotteries that lack
+ * an immutable snapshot row (`guild_lottery_ticket_blueprints`). Never used for schema v2 lotteries.
  */
-export function buildEventContext({
-  guild = null,
-  lottery = null,
-  blueprintId = null,
-  fallbackHostName = null,
-} = {}) {
+export function buildLegacyEventContext({ guild = null, lottery = null } = {}) {
   const vcChannelId = lottery?.vcChannelId ?? null;
   const cachedVc = vcChannelId ? guild?.channels?.cache?.get?.(vcChannelId) : null;
   const hostId = lottery?.hostId ?? null;
@@ -4472,23 +5190,18 @@ export function buildEventContext({
   const meta = lottery?.eventMeta ?? {};
 
   const resolvedHost =
-    meta.hostName ??
-    fallbackHostName ??
-    hostMember?.displayName ??
-    hostMember?.user?.username ??
-    '';
-
+    meta.hostName ?? hostMember?.displayName ?? hostMember?.user?.username ?? '';
   const title = meta.title ?? '';
   const displayDate = meta.displayDate ?? '';
   const displayTime = meta.displayTime ?? '';
 
   return {
-    eventId: lottery?.id ?? 'preview-event',
-    lotteryId: lottery?.id ?? 'preview-event',
+    eventId: lottery?.id ?? 'legacy-event',
+    lotteryId: lottery?.id ?? 'legacy-event',
     guildName: guild?.name ?? 'MUSAFIR',
     vcChannel: cachedVc?.name ?? (vcChannelId ? `VC-${vcChannelId.slice(-4)}` : 'TBA'),
     hostName: resolvedHost,
-    blueprintId: lottery?.blueprintId ?? blueprintId ?? '',
+    blueprintId: lottery?.blueprintId ?? '',
     title,
     displayDate,
     displayTime,
@@ -4500,81 +5213,81 @@ export function buildEventContext({
 }
 
 /**
- * Builds the Discord ticket message + PNG attachment for a registration/preview.
- * Strictly validates assigned blueprint and required event sources; fails closed without fallback.
+ * Renders and builds a ticket DM/thread payload from a lottery's immutable SQLite blueprint snapshot
+ * (or legacy recorded blueprint ONLY for pre-migration historical lotteries without a snapshot).
+ * Fails closed without substituting generic or unrelated ticket images.
  */
 export async function buildRenderedTicketDelivery({
-  blueprintId = null,
-  blueprintRegistry = createBlueprintRegistry(),
+  lottery,
+  snapshot = null,
+  blueprintLoader = createTicketBlueprintLoader(),
+  guild = null,
   user,
   ticketNumber,
   claimedAtMs = Date.now(),
-  eventContext = {},
   renderOptions = {},
 }) {
-  const username = user?.username ?? user?.displayName ?? user?.id ?? 'Member';
+  let blueprint;
+  let imageBuffer;
+  let legacyEventContext = {};
 
-  if (!blueprintId) {
-    return {
-      ok: true,
-      rendered: null,
-      payload: buildLotteryTicketPayload({
-        ticketNumber,
-        username,
-        claimedAtMs,
-        ticketImagePath: DEFAULT_TRIAL_TICKET_PATH,
-      }),
-    };
-  }
-
-  const validation = await blueprintRegistry.validateBlueprint(blueprintId);
-  if (!validation.ok) {
+  if (snapshot) {
+    const snapVal = await validateBlueprintSnapshot(snapshot);
+    if (!snapVal.ok) {
+      return { ok: false, errors: snapVal.errors };
+    }
+    blueprint = snapVal.blueprint;
+    imageBuffer = snapshot.imagePng;
+  } else if (lottery?.blueprintId) {
+    const legacyVal = await blueprintLoader.validateLegacyBlueprint(lottery.blueprintId);
+    if (!legacyVal.ok) {
+      return { ok: false, errors: legacyVal.errors };
+    }
+    blueprint = legacyVal.blueprint;
+    imageBuffer = legacyVal.imageBuffer;
+    legacyEventContext = buildLegacyEventContext({ guild, lottery });
+  } else {
     return {
       ok: false,
-      blueprintId,
-      errors: validation.errors,
+      errors: [
+        'No immutable ticket blueprint snapshot exists for this lottery. Never fall back to a generic ticket.',
+      ],
     };
   }
 
-  const bp = validation.blueprint;
-  if (bp.rejectIfAnyRequiredSourceMissing && bp.requiredEventSources?.length > 0) {
-    const missing = bp.requiredEventSources.filter((src) => {
-      const shortKey = src.startsWith('event.') ? src.slice(6) : src;
-      const val = eventContext?.[src] ?? eventContext?.[shortKey] ?? '';
-      return String(val).trim().length === 0;
+  let rendered;
+  try {
+    rendered = await renderTicketFromBlueprint({
+      blueprint,
+      imageBuffer,
+      user,
+      ticketNumber,
+      claimedAtMs,
+      eventContext: legacyEventContext,
+      ...renderOptions,
     });
-    if (missing.length > 0) {
-      return {
-        ok: false,
-        blueprintId,
-        errors: [
-          `Missing required event field(s): ${missing.join(', ')}. Configure them with \`blueprint event <title> | <date> | <time> | <host>\`.`,
-        ],
-      };
-    }
+  } catch (renderErr) {
+    return {
+      ok: false,
+      errors: [renderErr?.message ?? 'Ticket rendering blocked due to blueprint or placeholder validation error.'],
+    };
   }
 
-  const rendered = await renderTicketFromBlueprint({
-    blueprint: bp,
-    user,
-    ticketNumber,
-    claimedAtMs,
-    eventContext,
-    ...renderOptions,
-  });
-
+  const labelUsername = user?.username ?? user?.displayName ?? user?.id ?? 'Member';
   return {
     ok: true,
     rendered,
     payload: buildLotteryTicketPayload({
       ticketNumber,
-      username,
+      username: labelUsername,
       claimedAtMs,
       ticketImageBuffer: rendered.buffer,
-      ticketImagePath: null,
     }),
   };
 }
+
+// Keep alias export only for any helper importing buildEventContext name safely
+export const buildEventContext = buildLegacyEventContext;
 ```
 
 #### `src/services/giveawayScheduler.js`
@@ -4767,6 +5480,7 @@ export function createLotteryConfirmHandler({
   lotteryStore,
   pendingConfirms,
   godIds,
+  blueprintLoader = null,
   client = null,
   logger = null,
   nowFn = () => Date.now(),
@@ -4830,12 +5544,35 @@ export function createLotteryConfirmHandler({
     }
 
     if (pending.action === 'start') {
+      let snapshotToPersist = pending.snapshot ?? null;
+      if (blueprintLoader && typeof blueprintLoader.loadAndValidate === 'function') {
+        const freshVal = await blueprintLoader.loadAndValidate();
+        if (!freshVal.ok) {
+          const invalidEmbed = createUiEmbed({
+            title: 'Ticket Blueprint Validation Failed',
+            subtitle: `Cannot start lottery because \`assets/ticket-blueprint/\` is invalid:\n${freshVal.errors
+              .slice(0, 5)
+              .map((e) => `• ${e}`)
+              .join('\n')}`,
+            footerRight: BOT_BRAND,
+            color: COLORS.ROSE_ERROR,
+          });
+          await interaction.update({ embeds: [invalidEmbed], components: [] });
+          return;
+        }
+        snapshotToPersist = {
+          imagePng: freshVal.imageBuffer,
+          detailsJson: freshVal.detailsJson,
+          imageSha256: freshVal.imageSha256,
+          detailsSha256: freshVal.detailsSha256,
+        };
+      }
+
       const res = lotteryStore.startLottery({
         guildId: pending.guildId,
         channelId: pending.channelId,
         hostId: pending.actorId,
-        blueprintId: pending.blueprintId ?? null,
-        eventMeta: pending.eventMeta ?? null,
+        snapshot: snapshotToPersist,
       });
 
       if (!res.ok) {
@@ -4854,14 +5591,17 @@ export function createLotteryConfirmHandler({
         guildId: pending.guildId,
         channelId: pending.channelId,
         lotteryId: res.lottery.id,
-        blueprintId: res.lottery.blueprintId,
+        imageSha256: res.snapshotHashes?.imageSha256 ?? null,
+        detailsSha256: res.snapshotHashes?.detailsSha256 ?? null,
         hostId: pending.actorId,
       });
 
-      const bpNote = res.lottery.blueprintId ? `\nTicket Blueprint: **\`${res.lottery.blueprintId}\`**` : '';
+      const snapNote = res.snapshotHashes
+        ? `\nImmutable Ticket Snapshot Captured (\`${res.snapshotHashes.imageSha256.slice(0, 12)}\`).`
+        : '';
       const startedEmbed = createUiEmbed({
         title: '🎟️ Lottery Started',
-        subtitle: `Ticket claims are now open! Members can use \`${pending.prefix}claim\` to receive their ticket.${bpNote}\nSet a new VC/Stage channel with \`${pending.prefix}vc set <#voice-or-stage>\` before running \`${pending.prefix}reminder\` or \`${pending.prefix}draw\`.`,
+        subtitle: `Ticket claims are now open! Members can use \`${pending.prefix}claim\` to receive their ticket.${snapNote}\nSet a new VC/Stage channel with \`${pending.prefix}vc set <#voice-or-stage>\` before running \`${pending.prefix}reminder\` or \`${pending.prefix}draw\`.`,
         footerLeft: 'Claims open',
         footerRight: BOT_BRAND,
         color: COLORS.ROSE_PURPLE,
@@ -5519,9 +6259,6 @@ export function buildWinnerAnnouncementPayload({ giveaway, winners, isReroll = f
 #### `src/ui/lotteryView.js`
 
 ```javascript
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, escapeMarkdown } from 'discord.js';
 import { BOT_BRAND, COLORS, formatBadge } from './theme.js';
 import { buildSafeReplyPayload, createPaginationRow, createUiEmbed } from './embedBuilder.js';
@@ -5529,9 +6266,6 @@ import { formatOrdinal } from '../db/lotteryStore.js';
 import { formatIstDateTime } from '../utils/istTime.js';
 import { sanitizeSecretText } from '../utils/logger.js';
 import { SNOWFLAKE_RE } from '../utils/validation.js';
-
-const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-export const DEFAULT_TRIAL_TICKET_PATH = path.join(PROJECT_ROOT, 'assets', 'lottery-ticket-trial.png');
 
 const POSITION_MEDALS = Object.freeze({
   1: '🥇',
@@ -5585,15 +6319,19 @@ export function buildLotteryConfirmPayload({ action, confirmId, ownerId, recipie
 }
 
 /**
- * Ticket message matching the DM reference format + attached trial ticket PNG image.
+ * Ticket message matching the DM reference format + rendered blueprint PNG attachment.
+ * Fails closed if no rendered PNG buffer is provided (never falls back to a trial image).
  */
 export function buildLotteryTicketPayload({
   ticketNumber,
   username,
   claimedAtMs = Date.now(),
-  ticketImageBuffer = null,
-  ticketImagePath = DEFAULT_TRIAL_TICKET_PATH,
+  ticketImageBuffer,
 }) {
+  if (!Buffer.isBuffer(ticketImageBuffer) || ticketImageBuffer.length === 0) {
+    throw new Error('Rendered ticket PNG buffer is required for ticket delivery.');
+  }
+
   const safeUsername = escapeMarkdown(sanitizeSecretText(String(username ?? 'member')).trim().slice(0, 64));
   const claimedLabel = formatIstDateTime(claimedAtMs);
   const content = [
@@ -5602,16 +6340,9 @@ export function buildLotteryTicketPayload({
     `Claimed: ${claimedLabel}`,
   ].join('\n');
 
-  let files = [];
-  if (Buffer.isBuffer(ticketImageBuffer)) {
-    files = [new AttachmentBuilder(ticketImageBuffer, { name: 'lottery-ticket.png' })];
-  } else if (ticketImagePath && fs.existsSync(ticketImagePath)) {
-    files = [new AttachmentBuilder(ticketImagePath, { name: 'lottery-ticket.png' })];
-  }
-
   return {
     content,
-    files,
+    files: [new AttachmentBuilder(ticketImageBuffer, { name: 'lottery-ticket.png' })],
     allowedMentions: { parse: [], repliedUser: false },
   };
 }
@@ -5788,7 +6519,7 @@ import { createChannelLockCommands } from './channelLock.js';
 import { createGiveawayCommands } from './giveaway.js';
 import { createLotteryCommands } from './lottery.js';
 import { createBlueprintCommand } from './blueprint.js';
-import { createBlueprintRegistry } from '../services/ticketBlueprintRegistry.js';
+import { createTicketBlueprintLoader } from '../services/ticketBlueprintRegistry.js';
 
 export function createCommands(deps = {}, legacyVcStore = null) {
   const isDirectStore = deps && typeof deps.getUserStats === 'function';
@@ -5796,7 +6527,9 @@ export function createCommands(deps = {}, legacyVcStore = null) {
   const vcStore = isDirectStore ? legacyVcStore : deps?.vcStore ?? null;
   const giveawayStore = isDirectStore ? null : deps?.giveawayStore ?? null;
   const lotteryStore = isDirectStore ? null : deps?.lotteryStore ?? null;
-  const blueprintRegistry = isDirectStore ? null : deps?.blueprintRegistry ?? createBlueprintRegistry();
+  const blueprintLoader = isDirectStore
+    ? null
+    : deps?.blueprintLoader ?? deps?.blueprintRegistry ?? createTicketBlueprintLoader();
   const pendingConfirms = isDirectStore ? null : deps?.pendingConfirms ?? undefined;
   const logger = isDirectStore ? null : deps?.logger ?? null;
 
@@ -5807,8 +6540,8 @@ export function createCommands(deps = {}, legacyVcStore = null) {
   list.push(...createChannelLockCommands({ logger }));
   if (giveawayStore) list.push(...createGiveawayCommands({ giveawayStore, logger }));
   if (lotteryStore) {
-    list.push(...createLotteryCommands({ lotteryStore, pendingConfirms, blueprintRegistry, logger }));
-    list.push(createBlueprintCommand({ blueprintRegistry, lotteryStore, logger }));
+    list.push(...createLotteryCommands({ lotteryStore, pendingConfirms, blueprintLoader, logger }));
+    list.push(createBlueprintCommand({ blueprintLoader, lotteryStore, logger }));
   }
   return list;
 }
@@ -6682,7 +7415,7 @@ export function createGiveawayCommands({ giveawayStore, logger = null, nowFn = (
 ```javascript
 import crypto from 'node:crypto';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
-import { BOT_BRAND, COLORS, formatBadge } from '../ui/theme.js';
+import { BOT_BRAND, COLORS } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import {
   buildLotteryConfirmPayload,
@@ -6691,17 +7424,13 @@ import {
   buildLotteryRerollPayload,
 } from '../ui/lotteryView.js';
 import { MAX_LOTTERY_POSITION } from '../db/lotteryStore.js';
-import { createBlueprintRegistry } from '../services/ticketBlueprintRegistry.js';
+import { createTicketBlueprintLoader } from '../services/ticketBlueprintRegistry.js';
 import {
-  buildEventContext,
   buildRenderedTicketDelivery,
   extractTicketUserProfile,
 } from '../services/ticketDelivery.js';
-import { formatIstDateUpper, formatIstTime12h } from '../utils/istTime.js';
 import { sanitizeSecretText } from '../utils/logger.js';
 import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
-
-export const DEFAULT_LOTTERY_BLUEPRINT_ID = 'strangerz-raffle-v1';
 
 const POSITION_RE = /^\d{1,3}$/;
 const CONFIRM_TTL_MS = 60_000;
@@ -6748,23 +7477,28 @@ async function resolveWinnerContext(guild, userId, requiredVcChannelId) {
 }
 
 /**
- * Creates the 6 lottery management & participation commands:
- * `start`, `end`, `claim`, `draw <position>`, `reroll <position>`, and `list`.
+ * Creates the 7 lottery management & participation commands:
+ * `start`, `end`, `claim`, `draw <position>`, `reroll <position>`, `list`, and `reminder`.
  */
 export function createLotteryCommands({
   lotteryStore,
   pendingConfirms = new Map(),
-  blueprintRegistry = createBlueprintRegistry(),
+  blueprintLoader = null,
+  blueprintRegistry = null,
   renderOptions = {},
   logger = null,
   nowFn = () => Date.now(),
 }) {
+  const activeLoader = blueprintLoader ?? blueprintRegistry ?? createTicketBlueprintLoader();
+
   function createConfirmationCommand(action) {
     const isStart = action === 'start';
     return {
       name: action,
       aliases: [],
-      description: isStart ? 'Ask confirmation to start a new lottery: start [blueprint-id]' : 'Ask confirmation to end the active lottery',
+      description: isStart
+        ? 'Validate ticket blueprint & ask confirmation to start a new lottery'
+        : 'Ask confirmation to end the active lottery',
       guildOnly: true,
       godOnly: false,
       anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
@@ -6790,40 +7524,41 @@ export function createLotteryCommands({
         }
 
         const nowMs = nowFn();
-        let blueprintId = null;
+        let validatedSnapshot = null;
         if (isStart) {
-          if (args[0]) {
-            const requestedId = String(args[0]).trim();
-            const val = await blueprintRegistry.validateBlueprint(requestedId);
-            if (!val.ok) {
-              await message.reply(
-                buildErrorEmbed(
-                  `Blueprint Invalid: ${requestedId.slice(0, 64)}`,
-                  val.errors.slice(0, 6).map((e) => `• ${e}`).join('\n'),
-                  prefix
-                )
-              );
-              return;
-            }
-            blueprintId = val.blueprint.id;
-          } else {
-            const defaultVal = await blueprintRegistry.validateBlueprint(DEFAULT_LOTTERY_BLUEPRINT_ID);
-            if (defaultVal.ok) {
-              blueprintId = defaultVal.blueprint.id;
-            }
+          if (args.length > 0) {
+            await message.reply(
+              buildErrorEmbed(
+                'Blueprint Arguments Not Supported',
+                `\`${prefix}start\` no longer accepts a blueprint ID. Configure \`assets/ticket-blueprint/ticket_blueprint.png\` and \`details.json\`, then run \`${prefix}start\`.`,
+                prefix
+              )
+            );
+            return;
           }
-        }
 
-        const eventMeta = isStart
-          ? {
-              title: sanitizeSecretText(message.guild?.name ?? 'MUSAFIR RAFFLE').toUpperCase().slice(0, 80),
-              displayDate: formatIstDateUpper(nowMs),
-              displayTime: formatIstTime12h(nowMs),
-              hostName: sanitizeSecretText(
-                message.member?.displayName ?? message.author?.globalName ?? message.author?.username ?? 'HOST'
-              ).slice(0, 48),
-            }
-          : null;
+          const val = await activeLoader.loadAndValidate();
+          if (!val.ok) {
+            await message.reply(
+              buildErrorEmbed(
+                'Ticket Blueprint Validation Failed',
+                `Cannot start lottery because \`assets/ticket-blueprint/\` is invalid:\n${val.errors
+                  .slice(0, 6)
+                  .map((e) => `• ${e}`)
+                  .join('\n')}`,
+                prefix
+              )
+            );
+            return;
+          }
+
+          validatedSnapshot = {
+            imagePng: val.imageBuffer,
+            detailsJson: val.detailsJson,
+            imageSha256: val.imageSha256,
+            detailsSha256: val.detailsSha256,
+          };
+        }
 
         prunePendingConfirms(pendingConfirms, nowMs);
         const confirmId = crypto.randomUUID();
@@ -6832,8 +7567,7 @@ export function createLotteryCommands({
           guildId: message.guildId,
           channelId: message.channel?.id ?? message.channelId,
           actorId: message.author.id,
-          blueprintId,
-          eventMeta,
+          snapshot: validatedSnapshot,
           prefix,
           expiresAtMs: nowMs + CONFIRM_TTL_MS,
         });
@@ -6882,7 +7616,8 @@ export function createLotteryCommands({
               embeds: [
                 createUiEmbed({
                   title: 'Ticket Already Claimed',
-                  subtitle: 'You have already claimed your ticket for this lottery. Check your DMs or private ticket thread.',
+                  subtitle:
+                    'You have already claimed your ticket for this lottery. Check your DMs or private ticket thread.',
                   footerLeft: `Prefix: ${prefix}`,
                   footerRight: BOT_BRAND,
                   color: COLORS.ROSE_PURPLE,
@@ -6895,18 +7630,16 @@ export function createLotteryCommands({
       }
 
       const { lottery, ticket } = claimRes;
+      const snapshot = lotteryStore.getLotteryBlueprintSnapshot(lottery.id, message.guildId);
       const userProfile = extractTicketUserProfile({ author: message.author, member: message.member });
       const deliveryRes = await buildRenderedTicketDelivery({
-        blueprintId: lottery.blueprintId,
-        blueprintRegistry,
+        lottery,
+        snapshot,
+        blueprintLoader: activeLoader,
+        guild: message.guild,
         user: userProfile,
         ticketNumber: ticket.ticketNumber,
         claimedAtMs: ticket.claimedAtMs,
-        eventContext: buildEventContext({
-          guild: message.guild,
-          lottery,
-          blueprintId: lottery.blueprintId,
-        }),
         renderOptions,
       });
 
@@ -6919,13 +7652,12 @@ export function createLotteryCommands({
           correlationId,
           guildId: message.guildId,
           lotteryId: lottery.id,
-          blueprintId: deliveryRes.blueprintId,
           errors: deliveryRes.errors,
         });
         await message.reply(
           buildErrorEmbed(
             'Ticket Blueprint Error',
-            `Configured ticket blueprint \`${deliveryRes.blueprintId}\` failed validation and cannot fall back automatically:\n${deliveryRes.errors
+            `Ticket blueprint snapshot failed validation and cannot fall back automatically:\n${deliveryRes.errors
               .slice(0, 5)
               .map((e) => `• ${e}`)
               .join('\n')}`,
@@ -6951,14 +7683,18 @@ export function createLotteryCommands({
             cachedChannel ??
             (await message.guild?.channels?.fetch?.(lottery.channelId).catch(() => null));
           if (lotteryChannel && typeof lotteryChannel.threads?.create === 'function') {
-            const safeSlug = sanitizeSecretText(message.author?.username ?? message.author.id)
-              .replace(/[^a-z0-9_-]/gi, '')
-              .slice(0, 24) || 'member';
+            const safeSlug =
+              sanitizeSecretText(message.author?.username ?? message.author.id)
+                .replace(/[^a-z0-9_-]/gi, '')
+                .slice(0, 24) || 'member';
             const thread = await lotteryChannel.threads.create({
               name: `ticket-${ticket.ticketNumber}-${safeSlug}`.slice(0, 90),
               type: ChannelType.PrivateThread,
               invitable: false,
-              reason: sanitizeSecretText(`Lottery ticket #${ticket.ticketNumber} (${message.author.id})`).slice(0, 512),
+              reason: sanitizeSecretText(`Lottery ticket #${ticket.ticketNumber} (${message.author.id})`).slice(
+                0,
+                512
+              ),
             });
             if (typeof thread.members?.add === 'function') {
               await thread.members.add(message.author.id);
@@ -7266,11 +8002,10 @@ export function createLotteryCommands({
 import { PermissionFlagsBits, AttachmentBuilder, escapeMarkdown } from 'discord.js';
 import { BOT_BRAND, COLORS } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
-import { formatIstDateTime, formatIstDateUpper, formatIstTime12h } from '../utils/istTime.js';
-import { sanitizeSecretText } from '../utils/logger.js';
+import { formatIstDateTime } from '../utils/istTime.js';
+import { createTicketBlueprintLoader } from '../services/ticketBlueprintRegistry.js';
 import { renderTicketFromBlueprint } from '../services/ticketRenderer.js';
 import {
-  buildEventContext,
   buildRenderedTicketDelivery,
   extractTicketUserProfile,
 } from '../services/ticketDelivery.js';
@@ -7296,130 +8031,53 @@ function formatErrorList(errors) {
   return visible.join('\n');
 }
 
+function parseUserTargetArg(rawArg) {
+  const trimmed = String(rawArg ?? '').trim();
+  const mentionMatch = /^(?:<@!?(\d{17,20})>|(\d{17,20}))$/.exec(trimmed);
+  const id = mentionMatch ? (mentionMatch[1] ?? mentionMatch[2]) : null;
+  return id && SNOWFLAKE_RE.test(id) ? id : null;
+}
+
 /**
- * Prefix command group for managing ChatGPT-authored ticket blueprints:
- * - `blueprint list`
- * - `blueprint validate <id>`
- * - `blueprint preview <id> [@user]`
- * - `blueprint set <id>`
+ * Simplified two-file blueprint command group (`blueprint` / `bp`):
+ * - `bp validate` — validate `assets/ticket-blueprint/ticket_blueprint.png` + `details.json`
+ * - `bp preview [@user]` — render and show sample ticket PNG without saving anything
+ * - `bp reissue @user` — re-render participant's ticket from their lottery's immutable SQLite snapshot
  */
 export function createBlueprintCommand({
-  blueprintRegistry,
+  blueprintLoader = null,
+  blueprintRegistry = null,
   lotteryStore = null,
   logger = null,
   renderOptions = {},
   nowFn = () => Date.now(),
 }) {
+  const activeLoader = blueprintLoader ?? blueprintRegistry ?? createTicketBlueprintLoader();
+
   return {
     name: 'blueprint',
     aliases: ['bp'],
-    description: 'Manage manual ticket blueprints (`list`, `validate`, `preview`, `set`)',
+    description: 'Validate, preview, and reissue the two-file ticket blueprint (`validate`, `preview [@user]`, `reissue @user`)',
     guildOnly: true,
     godOnly: false,
     anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
     cooldownMs: 3000,
 
     async execute({ message, args, prefix, correlationId }) {
-      const sub = String(args[0] ?? 'list').trim().toLowerCase();
+      const sub = String(args[0] ?? '').trim().toLowerCase();
 
-      if (sub === 'list') {
-        const entries = await blueprintRegistry.listBlueprints();
-        if (entries.length === 0) {
-          await message.reply(
-            buildSafeReplyPayload({
-              embeds: [
-                createUiEmbed({
-                  title: 'Ticket Blueprints',
-                  subtitle:
-                    'No blueprint folders found under `assets/ticket-blueprints/`.\nCreate `assets/ticket-blueprints/<id>/background.png` and `blueprint.json` to add one.',
-                  footerLeft: `Prefix: ${prefix}`,
-                  footerRight: BOT_BRAND,
-                  color: COLORS.ROSE_PURPLE,
-                }),
-              ],
-            })
-          );
-          return;
-        }
-
-        const lines = entries.map((entry) => {
-          if (entry.ok) {
-            const bp = entry.blueprint;
-            return `✅ **\`${bp.id}\`** — \`${bp.dimensions.width}×${bp.dimensions.height}\` (${bp.imageFilename})`;
-          }
-          return `❌ **\`${entry.blueprintId}\`** — ${entry.errors[0]}`;
-        });
-
+      if (!sub) {
         await message.reply(
           buildSafeReplyPayload({
             embeds: [
               createUiEmbed({
-                title: 'Ticket Blueprints',
-                subtitle: lines.join('\n'),
-                footerLeft: `${entries.length} discovered | ${prefix}bp preview <id>`,
-                footerRight: BOT_BRAND,
-                color: COLORS.ROSE_PURPLE,
-              }),
-            ],
-          })
-        );
-        return;
-      }
-
-      if (sub === 'event') {
-        if (!lotteryStore) {
-          await message.reply(buildErrorEmbed('Lottery Store Unavailable', 'Lottery system is not enabled.', prefix));
-          return;
-        }
-        const rawSpec = args.slice(1).join(' ');
-        const parts = rawSpec.split('|').map((s) => sanitizeSecretText(s).replace(/[\r\n]/g, ' ').trim());
-        const [title, displayDate, displayTime, hostArg] = parts;
-        if (!title || !displayDate || !displayTime) {
-          await message.reply(
-            buildErrorEmbed(
-              'Event Details Required',
-              `Format: \`${prefix}bp event <Event Title> | <Event Date> | <Event Time> | [Host Name]\`\nExample: \`${prefix}bp event STRANGERZ RAFFLE | DEC 25, 2026 | 09:00 PM IST | RASHIKA\``,
-              prefix
-            )
-          );
-          return;
-        }
-        const hostName =
-          hostArg ||
-          message.member?.displayName ||
-          message.author?.globalName ||
-          message.author?.username ||
-          'HOST';
-
-        const metaRes = lotteryStore.setEventMetadata({
-          guildId: message.guildId,
-          eventMeta: {
-            title: title.slice(0, 80),
-            displayDate: displayDate.slice(0, 40),
-            displayTime: displayTime.slice(0, 40),
-            hostName: hostName.slice(0, 48),
-          },
-        });
-        if (!metaRes.ok) {
-          await message.reply(
-            buildErrorEmbed(
-              'No Lottery Found',
-              `Start a lottery first using \`${prefix}start\`, then set its event details.`,
-              prefix
-            )
-          );
-          return;
-        }
-
-        await message.reply(
-          buildSafeReplyPayload({
-            embeds: [
-              createUiEmbed({
-                title: '🎟️ Event Ticket Details Saved',
+                title: '🎟️ Ticket Blueprint Commands',
                 subtitle: [
-                  `**Title:** ${escapeMarkdown(metaRes.eventMeta.title)}`,
-                  `**Date / Time:** ${escapeMarkdown(metaRes.eventMeta.displayDate)} | ${escapeMarkdown(metaRes.eventMeta.displayTime)}`,
-                  `**Host:** ${escapeMarkdown(metaRes.eventMeta.hostName)}`,
+                  'Configure your event artwork & details directly in `assets/ticket-blueprint/ticket_blueprint.png` and `assets/ticket-blueprint/details.json`:',
+                  '',
+                  `• \`${prefix}bp validate\` — Validate the currently installed PNG & \`details.json\``,
+                  `• \`${prefix}bp preview [@user]\` — Render a sample ticket PNG for inspection`,
+                  `• \`${prefix}bp reissue @user\` — Re-render a participant's ticket from their lottery's original snapshot`,
                 ].join('\n'),
                 footerLeft: `Prefix: ${prefix}`,
                 footerRight: BOT_BRAND,
@@ -7431,24 +8089,23 @@ export function createBlueprintCommand({
         return;
       }
 
-      const targetId = String(args[1] ?? '').trim();
-      if (!targetId) {
-        await message.reply(
-          buildErrorEmbed(
-            'Blueprint ID Required',
-            `Usage: \`${prefix}blueprint ${sub} <blueprint-id>\``,
-            prefix
-          )
-        );
-        return;
-      }
-
       if (sub === 'validate') {
-        const res = await blueprintRegistry.validateBlueprint(targetId);
+        if (args.length > 1) {
+          await message.reply(
+            buildErrorEmbed(
+              'Blueprint ID Not Supported',
+              `Multi-blueprint IDs have been removed. Run \`${prefix}bp validate\` without arguments to validate \`assets/ticket-blueprint/\`.`,
+              prefix
+            )
+          );
+          return;
+        }
+
+        const res = await activeLoader.loadAndValidate();
         if (!res.ok) {
           await message.reply(
             buildErrorEmbed(
-              `Blueprint Invalid: ${escapeMarkdown(targetId)}`,
+              'Ticket Blueprint Invalid',
               formatErrorList(res.errors),
               prefix
             )
@@ -7457,22 +8114,44 @@ export function createBlueprintCommand({
         }
 
         const bp = res.blueprint;
+        // Dry-run placeholder & rendering check with no network fetch (fail closed on unidentifiable placeholders)
+        try {
+          await renderTicketFromBlueprint({
+            blueprint: bp,
+            imageBuffer: res.imageBuffer,
+            user: { id: message.author.id, username: 'PreviewCheck', displayName: 'PreviewCheck' },
+            ticketNumber: 1,
+            claimedAtMs: nowFn(),
+            fetchImpl: null,
+          });
+        } catch (renderErr) {
+          await message.reply(
+            buildErrorEmbed(
+              'Ticket Blueprint Render Check Failed',
+              renderErr?.message ?? 'Placeholder cleanup or overlay rendering failed.',
+              prefix
+            )
+          );
+          return;
+        }
+
         const countByType = (cls) => bp.dynamicElements.filter((el) => el.classification === cls).length;
         const summary = [
-          `**ID:** \`${bp.id}\``,
-          `**Image:** \`${bp.imageFilename}\` (\`${bp.dimensions.width}×${bp.dimensions.height}\`)`,
+          `**Files:** \`assets/ticket-blueprint/ticket_blueprint.png\` & \`details.json\` (\`schemaVersion: ${bp.schemaVersion}\`)`,
+          `**Dimensions:** \`${bp.dimensions.width}×${bp.dimensions.height}\` · **PNG SHA-256:** \`${res.imageSha256.slice(0, 12)}\``,
+          `**Event:** ${escapeMarkdown(bp.event.title || '(not set)')} · **Host:** ${escapeMarkdown(bp.event.hostName || '(not set)')}`,
+          `**Date / Time:** ${escapeMarkdown(bp.event.date || '(not set)')} | ${escapeMarkdown(bp.event.time || '(not set)')}`,
           `**Avatar Slots:** ${bp.avatar.length} (${bp.avatar.map((a) => `${a.shape}/${a.crop.fit}`).join(', ')})`,
-          `**BAKED (Untouched):** ${bp.bakedElements.length}`,
-          `**Editable Dynamic Inventory:** USER=${countByType('USER_DYNAMIC')} · EVENT=${countByType('EVENT_DYNAMIC')} · MANUAL=${countByType('MANUAL_DYNAMIC')}`,
+          `**BAKED (Untouched):** ${bp.bakedElements.length} · **Dynamic:** USER=${countByType('USER_DYNAMIC')} · EVENT=${countByType('EVENT_DYNAMIC')} · MANUAL=${countByType('MANUAL_DYNAMIC')}`,
         ].join('\n');
 
         await message.reply(
           buildSafeReplyPayload({
             embeds: [
               createUiEmbed({
-                title: `✅ Blueprint Valid: ${bp.id}`,
+                title: '✅ Ticket Blueprint Valid',
                 subtitle: summary,
-                footerLeft: `Use ${prefix}bp preview ${bp.id}`,
+                footerLeft: `Run ${prefix}bp preview or ${prefix}start`,
                 footerRight: BOT_BRAND,
                 color: COLORS.ROSE_PURPLE,
               }),
@@ -7483,130 +8162,82 @@ export function createBlueprintCommand({
       }
 
       if (sub === 'preview') {
-        const res = await blueprintRegistry.validateBlueprint(targetId);
+        let targetUserId = null;
+        if (args[1]) {
+          targetUserId = parseUserTargetArg(args[1]);
+          if (!targetUserId) {
+            await message.reply(
+              buildErrorEmbed(
+                'Invalid Preview Argument',
+                `\`${prefix}bp preview\` no longer takes a blueprint ID. Use \`${prefix}bp preview\` or \`${prefix}bp preview @user\`.`,
+                prefix
+              )
+            );
+            return;
+          }
+        }
+
+        const res = await activeLoader.loadAndValidate();
         if (!res.ok) {
           await message.reply(
+            buildErrorEmbed('Preview Blocked — Blueprint Invalid', formatErrorList(res.errors), prefix)
+          );
+          return;
+        }
+
+        let targetMember = message.member;
+        let targetAuthor = message.author;
+        if (targetUserId && targetUserId !== message.author.id) {
+          targetMember =
+            message.guild?.members?.cache?.get?.(targetUserId) ??
+            (await message.guild?.members?.fetch?.(targetUserId).catch(() => null));
+          targetAuthor =
+            targetMember?.user ??
+            message.mentions?.users?.get?.(targetUserId) ??
+            (await message.client?.users?.fetch?.(targetUserId).catch(() => null)) ??
+            { id: targetUserId };
+        }
+
+        const sampleProfile = extractTicketUserProfile({ author: targetAuthor, member: targetMember });
+        const claimedAtMs = nowFn();
+
+        let rendered;
+        try {
+          rendered = await renderTicketFromBlueprint({
+            blueprint: res.blueprint,
+            imageBuffer: res.imageBuffer,
+            user: sampleProfile,
+            ticketNumber: 103,
+            claimedAtMs,
+            ...renderOptions,
+          });
+        } catch (renderErr) {
+          await message.reply(
             buildErrorEmbed(
-              `Preview Blocked: ${escapeMarkdown(targetId)}`,
-              formatErrorList(res.errors),
+              'Preview Blocked',
+              renderErr?.message ?? 'Rendering failed validation cleanly without modifying source artwork.',
               prefix
             )
           );
           return;
         }
 
-        const mentionedMember = message.mentions?.members?.first?.() ?? null;
-        const mentionedUser = message.mentions?.users?.first?.() ?? null;
-        const sampleProfile = mentionedUser
-          ? extractTicketUserProfile({ author: mentionedUser, member: mentionedMember })
-          : extractTicketUserProfile({ author: message.author, member: message.member });
-
-        const claimedAtMs = nowFn();
-        const activeLottery = lotteryStore?.getActiveLottery?.(message.guildId) ?? null;
-        const previewCtx = buildEventContext({
-          guild: message.guild,
-          lottery: activeLottery,
-          blueprintId: res.blueprint.id,
-          fallbackHostName: sampleProfile.username,
-        });
-        if (!previewCtx['event.title']) {
-          const fallbackTitle = sanitizeSecretText(message.guild?.name ?? 'STRANGERZ RAFFLE').toUpperCase().slice(0, 80);
-          previewCtx.title = fallbackTitle;
-          previewCtx['event.title'] = fallbackTitle;
-        }
-        if (!previewCtx['event.displayDate']) {
-          const d = formatIstDateUpper(claimedAtMs);
-          previewCtx.displayDate = d;
-          previewCtx['event.displayDate'] = d;
-        }
-        if (!previewCtx['event.displayTime']) {
-          const t = formatIstTime12h(claimedAtMs);
-          previewCtx.displayTime = t;
-          previewCtx['event.displayTime'] = t;
-        }
-        const rendered = await renderTicketFromBlueprint({
-          blueprint: res.blueprint,
-          user: sampleProfile,
-          ticketNumber: 103,
-          claimedAtMs,
-          eventContext: previewCtx,
-          ...renderOptions,
-        });
-
         const previewEmbed = createUiEmbed({
-          title: `🎟️ Blueprint Preview: ${res.blueprint.id}`,
+          title: '🎟️ Ticket Blueprint Preview',
           subtitle: [
             `Rendered sample ticket **#103** for **${escapeMarkdown(sampleProfile.username)}**`,
-            `Dimensions preserved: \`${rendered.width}×${rendered.height}\` · Claimed: ${formatIstDateTime(claimedAtMs)}`,
+            `Event: **${escapeMarkdown(res.blueprint.event.title || 'Configured Event')}** · Dimensions: \`${rendered.width}×${rendered.height}\` · Claimed: ${formatIstDateTime(claimedAtMs)}`,
           ].join('\n'),
-          footerLeft: `Run ${prefix}bp set ${res.blueprint.id} to assign`,
+          footerLeft: `Run ${prefix}start when ready`,
           footerRight: BOT_BRAND,
           color: COLORS.ROSE_PURPLE,
         });
 
         await message.reply({
           embeds: [previewEmbed],
-          files: [new AttachmentBuilder(rendered.buffer, { name: `preview-${res.blueprint.id}.png` })],
+          files: [new AttachmentBuilder(rendered.buffer, { name: 'preview-ticket.png' })],
           allowedMentions: { parse: [], repliedUser: false },
         });
-        return;
-      }
-
-      if (sub === 'set') {
-        if (!lotteryStore) {
-          await message.reply(buildErrorEmbed('Lottery Store Unavailable', 'Lottery system is not enabled.', prefix));
-          return;
-        }
-
-        const res = await blueprintRegistry.validateBlueprint(targetId);
-        if (!res.ok) {
-          await message.reply(
-            buildErrorEmbed(
-              `Blueprint Invalid: ${escapeMarkdown(targetId)}`,
-              formatErrorList(res.errors),
-              prefix
-            )
-          );
-          return;
-        }
-
-        const setRes = lotteryStore.setBlueprintId({
-          guildId: message.guildId,
-          blueprintId: res.blueprint.id,
-        });
-        if (!setRes.ok) {
-          await message.reply(
-            buildErrorEmbed(
-              'No Lottery Found',
-              `Start a lottery first using \`${prefix}start ${res.blueprint.id}\`, then assign a blueprint.`,
-              prefix
-            )
-          );
-          return;
-        }
-
-        logger?.info({
-          event: 'lottery_blueprint_assigned',
-          correlationId,
-          guildId: message.guildId,
-          lotteryId: setRes.lotteryId,
-          blueprintId: res.blueprint.id,
-          actorId: message.author.id,
-        });
-
-        await message.reply(
-          buildSafeReplyPayload({
-            embeds: [
-              createUiEmbed({
-                title: '🎟️ Ticket Blueprint Assigned',
-                subtitle: `Active lottery now uses blueprint **\`${res.blueprint.id}\`** (\`${res.blueprint.dimensions.width}×${res.blueprint.dimensions.height}\`).`,
-                footerLeft: `Prefix: ${prefix}`,
-                footerRight: BOT_BRAND,
-                color: COLORS.ROSE_PURPLE,
-              }),
-            ],
-          })
-        );
         return;
       }
 
@@ -7615,9 +8246,8 @@ export function createBlueprintCommand({
           await message.reply(buildErrorEmbed('Lottery Store Unavailable', 'Lottery system is not enabled.', prefix));
           return;
         }
-        const mentionMatch = /^(?:<@!?(\d{17,20})>|(\d{17,20}))$/.exec(targetId);
-        const targetUserId = mentionMatch ? (mentionMatch[1] ?? mentionMatch[2]) : null;
-        if (!targetUserId || !SNOWFLAKE_RE.test(targetUserId)) {
+        const targetUserId = parseUserTargetArg(args[1]);
+        if (!targetUserId) {
           await message.reply(
             buildErrorEmbed('User Required', `Mention or provide a valid user ID: \`${prefix}bp reissue @user\`.`, prefix)
           );
@@ -7629,13 +8259,14 @@ export function createBlueprintCommand({
           await message.reply(
             buildErrorEmbed(
               'Ticket Not Found',
-              `<@${targetUserId}> does not have a registered ticket in the current lottery.`,
+              `<@${targetUserId}> does not have a registered ticket in any lottery in this server.`,
               prefix
             )
           );
           return;
         }
 
+        const snapshot = lotteryStore.getLotteryBlueprintSnapshot(ticketLookup.lottery.id, message.guildId);
         const targetMember =
           message.guild?.members?.cache?.get?.(targetUserId) ??
           (await message.guild?.members?.fetch?.(targetUserId).catch(() => null));
@@ -7650,26 +8281,27 @@ export function createBlueprintCommand({
         });
 
         const delivery = await buildRenderedTicketDelivery({
-          blueprintId: ticketLookup.lottery.blueprintId,
-          blueprintRegistry,
+          lottery: ticketLookup.lottery,
+          snapshot,
+          blueprintLoader: activeLoader,
+          guild: message.guild,
           user: profile,
           ticketNumber: ticketLookup.ticket.ticketNumber,
           claimedAtMs: ticketLookup.ticket.claimedAtMs,
-          eventContext: buildEventContext({
-            guild: message.guild,
-            lottery: ticketLookup.lottery,
-            blueprintId: ticketLookup.lottery.blueprintId,
-          }),
           renderOptions,
         });
 
         if (!delivery.ok) {
+          logger?.error({
+            event: 'lottery_reissue_blueprint_error',
+            correlationId,
+            guildId: message.guildId,
+            lotteryId: ticketLookup.lottery.id,
+            targetUserId,
+            errors: delivery.errors,
+          });
           await message.reply(
-            buildErrorEmbed(
-              `Ticket Blueprint Error: ${delivery.blueprintId}`,
-              formatErrorList(delivery.errors),
-              prefix
-            )
+            buildErrorEmbed('Ticket Snapshot Unavailable', formatErrorList(delivery.errors), prefix)
           );
           return;
         }
@@ -7686,7 +8318,7 @@ export function createBlueprintCommand({
 
         const reissueEmbed = createUiEmbed({
           title: '🔄 Ticket Regenerated',
-          subtitle: `Regenerated ticket **#${ticketLookup.ticket.ticketNumber}** for <@${targetUserId}> (original number & claim timestamp preserved${sentTo === 'dm' ? '; sent via DM' : ''}).`,
+          subtitle: `Regenerated ticket **#${ticketLookup.ticket.ticketNumber}** for <@${targetUserId}> from its original lottery snapshot (number & claim timestamp preserved${sentTo === 'dm' ? '; sent via DM' : ''}).`,
           footerLeft: `Prefix: ${prefix}`,
           footerRight: BOT_BRAND,
           color: COLORS.ROSE_PURPLE,
@@ -7704,10 +8336,21 @@ export function createBlueprintCommand({
         return;
       }
 
+      if (sub === 'list' || sub === 'set' || sub === 'event') {
+        await message.reply(
+          buildErrorEmbed(
+            'Legacy Blueprint Action Removed',
+            `\`${prefix}bp ${sub}\` has been removed. Edit \`assets/ticket-blueprint/ticket_blueprint.png\` & \`details.json\` directly, then use:\n• \`${prefix}bp validate\`\n• \`${prefix}bp preview [@user]\`\n• \`${prefix}bp reissue @user\``,
+            prefix
+          )
+        );
+        return;
+      }
+
       await message.reply(
         buildErrorEmbed(
           'Unknown Blueprint Action',
-          `Valid actions: \`${prefix}bp list\`, \`${prefix}bp validate <id>\`, \`${prefix}bp preview <id> [@user]\`, \`${prefix}bp set <id>\`, \`${prefix}bp event <title> | <date> | <time> | [host]\`, \`${prefix}bp reissue @user\`.`,
+          `Valid actions: \`${prefix}bp validate\`, \`${prefix}bp preview [@user]\`, \`${prefix}bp reissue @user\`.`,
           prefix
         )
       );

@@ -28,6 +28,7 @@ export function createLotteryConfirmHandler({
   lotteryStore,
   pendingConfirms,
   godIds,
+  blueprintLoader = null,
   client = null,
   logger = null,
   nowFn = () => Date.now(),
@@ -91,12 +92,35 @@ export function createLotteryConfirmHandler({
     }
 
     if (pending.action === 'start') {
+      let snapshotToPersist = pending.snapshot ?? null;
+      if (blueprintLoader && typeof blueprintLoader.loadAndValidate === 'function') {
+        const freshVal = await blueprintLoader.loadAndValidate();
+        if (!freshVal.ok) {
+          const invalidEmbed = createUiEmbed({
+            title: 'Ticket Blueprint Validation Failed',
+            subtitle: `Cannot start lottery because \`assets/ticket-blueprint/\` is invalid:\n${freshVal.errors
+              .slice(0, 5)
+              .map((e) => `• ${e}`)
+              .join('\n')}`,
+            footerRight: BOT_BRAND,
+            color: COLORS.ROSE_ERROR,
+          });
+          await interaction.update({ embeds: [invalidEmbed], components: [] });
+          return;
+        }
+        snapshotToPersist = {
+          imagePng: freshVal.imageBuffer,
+          detailsJson: freshVal.detailsJson,
+          imageSha256: freshVal.imageSha256,
+          detailsSha256: freshVal.detailsSha256,
+        };
+      }
+
       const res = lotteryStore.startLottery({
         guildId: pending.guildId,
         channelId: pending.channelId,
         hostId: pending.actorId,
-        blueprintId: pending.blueprintId ?? null,
-        eventMeta: pending.eventMeta ?? null,
+        snapshot: snapshotToPersist,
       });
 
       if (!res.ok) {
@@ -115,14 +139,17 @@ export function createLotteryConfirmHandler({
         guildId: pending.guildId,
         channelId: pending.channelId,
         lotteryId: res.lottery.id,
-        blueprintId: res.lottery.blueprintId,
+        imageSha256: res.snapshotHashes?.imageSha256 ?? null,
+        detailsSha256: res.snapshotHashes?.detailsSha256 ?? null,
         hostId: pending.actorId,
       });
 
-      const bpNote = res.lottery.blueprintId ? `\nTicket Blueprint: **\`${res.lottery.blueprintId}\`**` : '';
+      const snapNote = res.snapshotHashes
+        ? `\nImmutable Ticket Snapshot Captured (\`${res.snapshotHashes.imageSha256.slice(0, 12)}\`).`
+        : '';
       const startedEmbed = createUiEmbed({
         title: '🎟️ Lottery Started',
-        subtitle: `Ticket claims are now open! Members can use \`${pending.prefix}claim\` to receive their ticket.${bpNote}\nSet a new VC/Stage channel with \`${pending.prefix}vc set <#voice-or-stage>\` before running \`${pending.prefix}reminder\` or \`${pending.prefix}draw\`.`,
+        subtitle: `Ticket claims are now open! Members can use \`${pending.prefix}claim\` to receive their ticket.${snapNote}\nSet a new VC/Stage channel with \`${pending.prefix}vc set <#voice-or-stage>\` before running \`${pending.prefix}reminder\` or \`${pending.prefix}draw\`.`,
         footerLeft: 'Claims open',
         footerRight: BOT_BRAND,
         color: COLORS.ROSE_PURPLE,

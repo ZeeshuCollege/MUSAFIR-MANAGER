@@ -159,6 +159,16 @@ CREATE TABLE IF NOT EXISTS guild_lottery_winners (
   UNIQUE (lottery_id, user_id),
   FOREIGN KEY (lottery_id) REFERENCES guild_lotteries (id) ON DELETE CASCADE
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS guild_lottery_ticket_blueprints (
+  lottery_id TEXT NOT NULL PRIMARY KEY,
+  image_png BLOB NOT NULL,
+  details_json TEXT NOT NULL,
+  image_sha256 TEXT NOT NULL,
+  details_sha256 TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0),
+  FOREIGN KEY (lottery_id) REFERENCES guild_lotteries (id) ON DELETE CASCADE
+) STRICT;
 `;
 
 function ensureColumns(db, tableName, columnDefs) {

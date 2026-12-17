@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
-import { BOT_BRAND, COLORS, formatBadge } from '../ui/theme.js';
+import { BOT_BRAND, COLORS } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import {
   buildLotteryConfirmPayload,
@@ -9,17 +9,13 @@ import {
   buildLotteryRerollPayload,
 } from '../ui/lotteryView.js';
 import { MAX_LOTTERY_POSITION } from '../db/lotteryStore.js';
-import { createBlueprintRegistry } from '../services/ticketBlueprintRegistry.js';
+import { createTicketBlueprintLoader } from '../services/ticketBlueprintRegistry.js';
 import {
-  buildEventContext,
   buildRenderedTicketDelivery,
   extractTicketUserProfile,
 } from '../services/ticketDelivery.js';
-import { formatIstDateUpper, formatIstTime12h } from '../utils/istTime.js';
 import { sanitizeSecretText } from '../utils/logger.js';
 import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
-
-export const DEFAULT_LOTTERY_BLUEPRINT_ID = 'strangerz-raffle-v1';
 
 const POSITION_RE = /^\d{1,3}$/;
 const CONFIRM_TTL_MS = 60_000;
@@ -66,23 +62,28 @@ async function resolveWinnerContext(guild, userId, requiredVcChannelId) {
 }
 
 /**
- * Creates the 6 lottery management & participation commands:
- * `start`, `end`, `claim`, `draw <position>`, `reroll <position>`, and `list`.
+ * Creates the 7 lottery management & participation commands:
+ * `start`, `end`, `claim`, `draw <position>`, `reroll <position>`, `list`, and `reminder`.
  */
 export function createLotteryCommands({
   lotteryStore,
   pendingConfirms = new Map(),
-  blueprintRegistry = createBlueprintRegistry(),
+  blueprintLoader = null,
+  blueprintRegistry = null,
   renderOptions = {},
   logger = null,
   nowFn = () => Date.now(),
 }) {
+  const activeLoader = blueprintLoader ?? blueprintRegistry ?? createTicketBlueprintLoader();
+
   function createConfirmationCommand(action) {
     const isStart = action === 'start';
     return {
       name: action,
       aliases: [],
-      description: isStart ? 'Ask confirmation to start a new lottery: start [blueprint-id]' : 'Ask confirmation to end the active lottery',
+      description: isStart
+        ? 'Validate ticket blueprint & ask confirmation to start a new lottery'
+        : 'Ask confirmation to end the active lottery',
       guildOnly: true,
       godOnly: false,
       anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
@@ -108,40 +109,41 @@ export function createLotteryCommands({
         }
 
         const nowMs = nowFn();
-        let blueprintId = null;
+        let validatedSnapshot = null;
         if (isStart) {
-          if (args[0]) {
-            const requestedId = String(args[0]).trim();
-            const val = await blueprintRegistry.validateBlueprint(requestedId);
-            if (!val.ok) {
-              await message.reply(
-                buildErrorEmbed(
-                  `Blueprint Invalid: ${requestedId.slice(0, 64)}`,
-                  val.errors.slice(0, 6).map((e) => `• ${e}`).join('\n'),
-                  prefix
-                )
-              );
-              return;
-            }
-            blueprintId = val.blueprint.id;
-          } else {
-            const defaultVal = await blueprintRegistry.validateBlueprint(DEFAULT_LOTTERY_BLUEPRINT_ID);
-            if (defaultVal.ok) {
-              blueprintId = defaultVal.blueprint.id;
-            }
+          if (args.length > 0) {
+            await message.reply(
+              buildErrorEmbed(
+                'Blueprint Arguments Not Supported',
+                `\`${prefix}start\` no longer accepts a blueprint ID. Configure \`assets/ticket-blueprint/ticket_blueprint.png\` and \`details.json\`, then run \`${prefix}start\`.`,
+                prefix
+              )
+            );
+            return;
           }
-        }
 
-        const eventMeta = isStart
-          ? {
-              title: sanitizeSecretText(message.guild?.name ?? 'MUSAFIR RAFFLE').toUpperCase().slice(0, 80),
-              displayDate: formatIstDateUpper(nowMs),
-              displayTime: formatIstTime12h(nowMs),
-              hostName: sanitizeSecretText(
-                message.member?.displayName ?? message.author?.globalName ?? message.author?.username ?? 'HOST'
-              ).slice(0, 48),
-            }
-          : null;
+          const val = await activeLoader.loadAndValidate();
+          if (!val.ok) {
+            await message.reply(
+              buildErrorEmbed(
+                'Ticket Blueprint Validation Failed',
+                `Cannot start lottery because \`assets/ticket-blueprint/\` is invalid:\n${val.errors
+                  .slice(0, 6)
+                  .map((e) => `• ${e}`)
+                  .join('\n')}`,
+                prefix
+              )
+            );
+            return;
+          }
+
+          validatedSnapshot = {
+            imagePng: val.imageBuffer,
+            detailsJson: val.detailsJson,
+            imageSha256: val.imageSha256,
+            detailsSha256: val.detailsSha256,
+          };
+        }
 
         prunePendingConfirms(pendingConfirms, nowMs);
         const confirmId = crypto.randomUUID();
@@ -150,8 +152,7 @@ export function createLotteryCommands({
           guildId: message.guildId,
           channelId: message.channel?.id ?? message.channelId,
           actorId: message.author.id,
-          blueprintId,
-          eventMeta,
+          snapshot: validatedSnapshot,
           prefix,
           expiresAtMs: nowMs + CONFIRM_TTL_MS,
         });
@@ -200,7 +201,8 @@ export function createLotteryCommands({
               embeds: [
                 createUiEmbed({
                   title: 'Ticket Already Claimed',
-                  subtitle: 'You have already claimed your ticket for this lottery. Check your DMs or private ticket thread.',
+                  subtitle:
+                    'You have already claimed your ticket for this lottery. Check your DMs or private ticket thread.',
                   footerLeft: `Prefix: ${prefix}`,
                   footerRight: BOT_BRAND,
                   color: COLORS.ROSE_PURPLE,
@@ -213,18 +215,16 @@ export function createLotteryCommands({
       }
 
       const { lottery, ticket } = claimRes;
+      const snapshot = lotteryStore.getLotteryBlueprintSnapshot(lottery.id, message.guildId);
       const userProfile = extractTicketUserProfile({ author: message.author, member: message.member });
       const deliveryRes = await buildRenderedTicketDelivery({
-        blueprintId: lottery.blueprintId,
-        blueprintRegistry,
+        lottery,
+        snapshot,
+        blueprintLoader: activeLoader,
+        guild: message.guild,
         user: userProfile,
         ticketNumber: ticket.ticketNumber,
         claimedAtMs: ticket.claimedAtMs,
-        eventContext: buildEventContext({
-          guild: message.guild,
-          lottery,
-          blueprintId: lottery.blueprintId,
-        }),
         renderOptions,
       });
 
@@ -237,13 +237,12 @@ export function createLotteryCommands({
           correlationId,
           guildId: message.guildId,
           lotteryId: lottery.id,
-          blueprintId: deliveryRes.blueprintId,
           errors: deliveryRes.errors,
         });
         await message.reply(
           buildErrorEmbed(
             'Ticket Blueprint Error',
-            `Configured ticket blueprint \`${deliveryRes.blueprintId}\` failed validation and cannot fall back automatically:\n${deliveryRes.errors
+            `Ticket blueprint snapshot failed validation and cannot fall back automatically:\n${deliveryRes.errors
               .slice(0, 5)
               .map((e) => `• ${e}`)
               .join('\n')}`,
@@ -269,14 +268,18 @@ export function createLotteryCommands({
             cachedChannel ??
             (await message.guild?.channels?.fetch?.(lottery.channelId).catch(() => null));
           if (lotteryChannel && typeof lotteryChannel.threads?.create === 'function') {
-            const safeSlug = sanitizeSecretText(message.author?.username ?? message.author.id)
-              .replace(/[^a-z0-9_-]/gi, '')
-              .slice(0, 24) || 'member';
+            const safeSlug =
+              sanitizeSecretText(message.author?.username ?? message.author.id)
+                .replace(/[^a-z0-9_-]/gi, '')
+                .slice(0, 24) || 'member';
             const thread = await lotteryChannel.threads.create({
               name: `ticket-${ticket.ticketNumber}-${safeSlug}`.slice(0, 90),
               type: ChannelType.PrivateThread,
               invitable: false,
-              reason: sanitizeSecretText(`Lottery ticket #${ticket.ticketNumber} (${message.author.id})`).slice(0, 512),
+              reason: sanitizeSecretText(`Lottery ticket #${ticket.ticketNumber} (${message.author.id})`).slice(
+                0,
+                512
+              ),
             });
             if (typeof thread.members?.add === 'function') {
               await thread.members.add(message.author.id);

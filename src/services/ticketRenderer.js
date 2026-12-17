@@ -41,7 +41,7 @@ function formatPlacementValue(rawText, placement) {
   if (placement.uppercase) {
     combined = combined.toUpperCase();
   }
-  return combined.slice(0, 128);
+  return combined.slice(0, 256);
 }
 
 function mapAlignToAnchor(align) {
@@ -81,11 +81,18 @@ async function fetchSafeAvatarBuffer(rawAvatarUrl, fetchImpl) {
 }
 
 /**
- * Removes printed `{PLACEHOLDER}` ink components locally inside configured boxes while
+ * Removes printed `{PLACEHOLDER}` ink components locally inside explicitly configured boxes while
  * protecting nearby static labels/dividers/frames and restoring textured parchment via
- * iterative neighborhood diffusion (onion-peel inpainting). Never modifies disk artwork.
+ * iterative neighborhood diffusion (onion-peel inpainting). Fails closed if a declared placeholder
+ * cannot be identified in its region when `failIfUnidentified` is enabled.
  */
-async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dynamicElements) {
+async function cleanPlaceholderGlyphsInMemory(
+  bgBuffer,
+  imgWidth,
+  imgHeight,
+  dynamicElements,
+  { failIfUnidentified = true } = {}
+) {
   const { data, info } = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
     .ensureAlpha()
     .raw()
@@ -100,10 +107,10 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
     return (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
   };
 
-  // Collect global mask of ONLY literal placeholder glyph components across boxes
   const cleanMask = new Uint8Array(w * h);
   const protectedMask = new Uint8Array(w * h);
   const placementOverrides = new Map();
+  const unidentifiedErrors = [];
 
   for (const el of dynamicElements) {
     for (const p of el.placements) {
@@ -199,7 +206,7 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
           c.pixels.some(([cx, cy]) => cx >= x0 && cx < x1 && cy >= y0 && cy < y1)
       );
 
-      // Keep dominant inline band when an adjacent static label overlaps slightly (e.g. TICKET NO.)
+      // Keep dominant inline band when an adjacent static label sits nearby
       let keptComps = candidateComps;
       const isRotatedVertical = Math.abs(p.rotateDeg % 180) === 90;
       if (!isRotatedVertical && candidateComps.length > 2) {
@@ -224,7 +231,7 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
         }
       }
 
-      // Separate tiny leading static punctuation fragments on left-aligned inline fields (e.g. "N:")
+      // Separate tiny leading static punctuation fragments on left-aligned inline fields
       if (!isRotatedVertical && p.align === 'left' && keptComps.length > 3) {
         const sortedX = [...keptComps].sort((a, b) => a.minX - b.minX);
         const splitIdx = sortedX.findIndex((c, idx) => idx > 0 && c.minX - sortedX[idx - 1].maxX > 12);
@@ -233,8 +240,7 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
         }
       }
 
-      // Rescue low baseline underscores/descenders (e.g. `_` in `{EVENT_TITLE}`) that fall horizontally
-      // inside the kept placeholder span and within <= 14px immediately below the placeholder line
+      // Rescue low baseline underscores/descenders (e.g. `_`) inside the kept horizontal span
       if (!isRotatedVertical && keptComps.length > 0) {
         const kMinX = Math.min(...keptComps.map((c) => c.minX));
         const kMaxX = Math.max(...keptComps.map((c) => c.maxX));
@@ -256,6 +262,15 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
             keptComps.push(c);
           }
         }
+      }
+
+      if (keptComps.length === 0) {
+        if (failIfUnidentified) {
+          unidentifiedErrors.push(
+            `Placeholder "${p.placeholderText}" for element "${el.id}" could not be safely identified inside region (${p.x}%, ${p.y}%, ${p.width}%, ${p.height}%).`
+          );
+        }
+        continue;
       }
 
       const keptSet = new Set(keptComps);
@@ -293,7 +308,6 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
         }
       }
 
-      // Record refined inline placement center if static prefix was cleanly skipped
       if (Number.isFinite(cleanedMinX) && !isRotatedVertical && p.align === 'left') {
         placementOverrides.set(p, {
           leftPx: Math.max(x0, cleanedMinX),
@@ -302,6 +316,10 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
         });
       }
     }
+  }
+
+  if (unidentifiedErrors.length > 0) {
+    throw new Error(unidentifiedErrors.join(' '));
   }
 
   // Onion-peel texture-preserving restoration from clean parchment neighbors
@@ -342,7 +360,6 @@ async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dyn
       }
 
       if (weightSum > 0) {
-        // Subtle deterministic grain matches paper fiber variance without flat patches
         const grain = (((x * 37 + y * 73) & 3) - 1.5) * 1.1;
         const pOff = idx * 4;
         pixels[pOff] = Math.min(255, Math.max(0, Math.round(sumR / weightSum + grain)));
@@ -387,14 +404,27 @@ async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, 
   }
 
   let maskShapeSvg;
+  let borderShapeSvg = '';
+  const border = avatarPlacement.border;
+  const inset = border ? border.widthPx / 2 : 0;
+
   if (avatarPlacement.shape === 'circle') {
     const r = targetW / 2;
     maskShapeSvg = `<circle cx="${r}" cy="${r}" r="${r}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<circle cx="${r}" cy="${r}" r="${Math.max(1, r - inset)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
   } else if (avatarPlacement.shape === 'rounded') {
     const radiusPx = Math.round((Math.min(targetW, targetH) * avatarPlacement.borderRadiusPct) / 100);
     maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" rx="${radiusPx}" ry="${radiusPx}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" rx="${radiusPx}" ry="${radiusPx}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
   } else {
     maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
   }
 
   const maskSvg = Buffer.from(
@@ -426,21 +456,32 @@ async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, 
       .toBuffer();
   }
 
-  const clippedBuffer = await sharp(baseLayer)
-    .composite([{ input: maskSvg, blend: 'dest-in' }])
-    .png()
-    .toBuffer();
+  const compositeSteps = [{ input: maskSvg, blend: 'dest-in' }];
+  if (borderShapeSvg) {
+    compositeSteps.push({
+      input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">${borderShapeSvg}</svg>`),
+      blend: 'over',
+    });
+  }
+
+  const clippedBuffer = await sharp(baseLayer).composite(compositeSteps).png().toBuffer();
 
   return { input: clippedBuffer, left, top };
 }
 
-function resolveDynamicRawValue(element, placement, { user, ticketNumber, claimedAtMs, eventContext }) {
+function resolveDynamicRawValue(element, placement, { blueprint, user, ticketNumber, claimedAtMs, eventContext }) {
   if (element.classification === 'MANUAL_DYNAMIC') {
     return element.text ?? '';
   }
 
   if (element.classification === 'USER_DYNAMIC') {
     const userMap = {
+      'user.username': user?.username ?? user?.displayName ?? user?.id ?? 'Member',
+      'user.displayName': user?.displayName ?? user?.username ?? user?.id ?? 'Member',
+      'user.id': String(user?.id ?? ''),
+      'ticket.number': String(ticketNumber),
+      'ticket.claimDate': formatClaimDateForPlacement(claimedAtMs, placement.dateFormat),
+      // Legacy aliases (for historical pre-migration tickets only)
       username: user?.username ?? user?.displayName ?? user?.id ?? 'Member',
       'discord.username': user?.username ?? user?.displayName ?? user?.id ?? 'Member',
       displayName: user?.displayName ?? user?.username ?? user?.id ?? 'Member',
@@ -448,7 +489,6 @@ function resolveDynamicRawValue(element, placement, { user, ticketNumber, claime
       userId: String(user?.id ?? ''),
       'discord.userId': String(user?.id ?? ''),
       ticketNumber: String(ticketNumber),
-      'ticket.number': String(ticketNumber),
       claimDate: formatClaimDateForPlacement(claimedAtMs, placement.dateFormat),
       'ticket.claimedAtDisplay': formatClaimDateForPlacement(claimedAtMs, placement.dateFormat),
     };
@@ -457,6 +497,25 @@ function resolveDynamicRawValue(element, placement, { user, ticketNumber, claime
 
   if (element.classification === 'EVENT_DYNAMIC') {
     const src = element.source ?? '';
+    // Primary source of truth: immutable details.json `event` object (no automatic Discord guild/date fallback!)
+    if (blueprint?.event) {
+      if (src === 'event.date' || src === 'event.displayDate') {
+        return blueprint.event.date ?? blueprint.event.displayDate ?? '';
+      }
+      if (src === 'event.time' || src === 'event.displayTime') {
+        return blueprint.event.time ?? blueprint.event.displayTime ?? '';
+      }
+      if (src.startsWith('event.custom.')) {
+        const key = src.slice('event.custom.'.length);
+        return blueprint.event.customFields?.[key] ?? '';
+      }
+      if (src.startsWith('event.')) {
+        const key = src.slice('event.'.length);
+        return blueprint.event[key] ?? '';
+      }
+    }
+
+    // Legacy eventContext support strictly for pre-migration historical lotteries lacking `blueprint.event`
     const shortKey = src.startsWith('event.') ? src.slice(6) : src;
     const val = eventContext?.[src] ?? eventContext?.[shortKey] ?? element.fallbackValue ?? '';
     return String(val);
@@ -496,7 +555,6 @@ async function fitTextSize({ safeText, placement, initialFontSize, availFlowPx, 
       fontSize = Math.max(10, Math.floor(fontSize * ratio));
     }
   } catch {
-    // Fallback heuristic if probe fails on unusual blank glyphs
     const estWidth = safeText.length * fontSize * 0.62;
     if (estWidth > availFlowPx) {
       fontSize = Math.max(10, Math.floor((fontSize * availFlowPx) / estWidth));
@@ -561,9 +619,7 @@ async function buildTextOverlayItem(clipId, rawValue, placement, overrideBox, im
     ` dominant-baseline="${baseline}"` +
     `${transformAttr}>${safeText}</text>`;
 
-  // When shrink-to-fit already guaranteed non-overflowing fit, skip tight box clip so tall
-  // cursive ascenders/descenders are never clipped; otherwise hard-clip to declared box
-  if (placement.fitText === 'shrink-to-fit' || isRotatedVertical) {
+  if (placement.fitText === 'shrink-to-fit' || placement.fitText === 'none' || isRotatedVertical) {
     return { clipDef: '', textNode: textEl };
   }
 
@@ -579,34 +635,62 @@ async function buildTextOverlayItem(clipId, rawValue, placement, overrideBox, im
 }
 
 /**
- * Renders a personalized ticket PNG over the user's untouched original blueprint artwork
- * (preserving exact dimensions & aspect ratio), running background-aware placeholder cleanup
- * when configured, auto-fitting text cleanly, and compositing clipped avatar + SVG layers.
+ * Renders a personalized ticket PNG over an untouched PNG buffer (`imageBuffer` or disk fallback),
+ * preserving exact dimensions & aspect ratio, running background-aware placeholder cleanup
+ * when enabled, auto-fitting text cleanly, and compositing clipped avatar + SVG overlays.
  */
 export async function renderTicketFromBlueprint({
   blueprint,
+  imageBuffer = null,
   user,
   ticketNumber,
   claimedAtMs = Date.now(),
   eventContext = {},
   fetchImpl = globalThis.fetch,
 }) {
-  let bgBuffer = await fs.readFile(blueprint.imagePath);
+  let bgBuffer = Buffer.isBuffer(imageBuffer)
+    ? imageBuffer
+    : await fs.readFile(blueprint.imagePath);
+
   const bgMeta = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
   const imgWidth = bgMeta.width;
   const imgHeight = bgMeta.height;
+  if (imgWidth !== blueprint.dimensions.width || imgHeight !== blueprint.dimensions.height) {
+    throw new Error(
+      `Blueprint image dimensions (${imgWidth}x${imgHeight}) do not match configured dimensions (${blueprint.dimensions.width}x${blueprint.dimensions.height}).`
+    );
+  }
 
   let placementOverrides = new Map();
-  if (blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup') {
+  const hasAnyPlaceholder = blueprint.dynamicElements.some((el) =>
+    el.placements.some((p) => Boolean(p.placeholderText))
+  );
+  if (
+    hasAnyPlaceholder &&
+    blueprint.placeholderCleanup?.enabled !== false &&
+    blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup'
+  ) {
     const bgHash = crypto.createHash('sha256').update(bgBuffer).digest('hex');
-    const cacheKey = `${blueprint.id}:${bgHash}`;
+    const boxesHash = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify(
+          blueprint.dynamicElements.map((el) =>
+            el.placements.map((p) => [p.x, p.y, p.width, p.height, p.placeholderText ?? '', p.align, p.rotateDeg])
+          )
+        )
+      )
+      .digest('hex')
+      .slice(0, 16);
+    const cacheKey = `${blueprint.id}:${bgHash}:${boxesHash}:${blueprint.placeholderCleanup.failIfUnidentified !== false}`;
     let cached = cleanedBgCache.get(cacheKey);
     if (!cached) {
       cached = await cleanPlaceholderGlyphsInMemory(
         bgBuffer,
         imgWidth,
         imgHeight,
-        blueprint.dynamicElements
+        blueprint.dynamicElements,
+        { failIfUnidentified: blueprint.placeholderCleanup?.failIfUnidentified !== false }
       );
       if (cleanedBgCache.size >= MAX_CLEAN_CACHE) {
         const oldestKey = cleanedBgCache.keys().next().value;
@@ -642,6 +726,7 @@ export async function renderTicketFromBlueprint({
     if (element.classification === 'BAKED') continue;
     for (const placement of element.placements) {
       const rawValue = resolveDynamicRawValue(element, placement, {
+        blueprint,
         user,
         ticketNumber,
         claimedAtMs,

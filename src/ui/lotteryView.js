@@ -1,6 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, escapeMarkdown } from 'discord.js';
 import { BOT_BRAND, COLORS, formatBadge } from './theme.js';
 import { buildSafeReplyPayload, createPaginationRow, createUiEmbed } from './embedBuilder.js';
@@ -8,9 +5,6 @@ import { formatOrdinal } from '../db/lotteryStore.js';
 import { formatIstDateTime } from '../utils/istTime.js';
 import { sanitizeSecretText } from '../utils/logger.js';
 import { SNOWFLAKE_RE } from '../utils/validation.js';
-
-const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-export const DEFAULT_TRIAL_TICKET_PATH = path.join(PROJECT_ROOT, 'assets', 'lottery-ticket-trial.png');
 
 const POSITION_MEDALS = Object.freeze({
   1: '🥇',
@@ -64,15 +58,19 @@ export function buildLotteryConfirmPayload({ action, confirmId, ownerId, recipie
 }
 
 /**
- * Ticket message matching the DM reference format + attached trial ticket PNG image.
+ * Ticket message matching the DM reference format + rendered blueprint PNG attachment.
+ * Fails closed if no rendered PNG buffer is provided (never falls back to a trial image).
  */
 export function buildLotteryTicketPayload({
   ticketNumber,
   username,
   claimedAtMs = Date.now(),
-  ticketImageBuffer = null,
-  ticketImagePath = DEFAULT_TRIAL_TICKET_PATH,
+  ticketImageBuffer,
 }) {
+  if (!Buffer.isBuffer(ticketImageBuffer) || ticketImageBuffer.length === 0) {
+    throw new Error('Rendered ticket PNG buffer is required for ticket delivery.');
+  }
+
   const safeUsername = escapeMarkdown(sanitizeSecretText(String(username ?? 'member')).trim().slice(0, 64));
   const claimedLabel = formatIstDateTime(claimedAtMs);
   const content = [
@@ -81,16 +79,9 @@ export function buildLotteryTicketPayload({
     `Claimed: ${claimedLabel}`,
   ].join('\n');
 
-  let files = [];
-  if (Buffer.isBuffer(ticketImageBuffer)) {
-    files = [new AttachmentBuilder(ticketImageBuffer, { name: 'lottery-ticket.png' })];
-  } else if (ticketImagePath && fs.existsSync(ticketImagePath)) {
-    files = [new AttachmentBuilder(ticketImagePath, { name: 'lottery-ticket.png' })];
-  }
-
   return {
     content,
-    files,
+    files: [new AttachmentBuilder(ticketImageBuffer, { name: 'lottery-ticket.png' })],
     allowedMentions: { parse: [], repliedUser: false },
   };
 }

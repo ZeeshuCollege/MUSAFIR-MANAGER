@@ -6,6 +6,7 @@ import { createPaginationHandler } from './interactions/paginationHandler.js';
 import { createLotteryConfirmHandler } from './interactions/lotteryConfirmHandler.js';
 import { createGiveawayReactionHandler } from './events/giveawayReactionHandler.js';
 import { createGiveawayScheduler } from './services/giveawayScheduler.js';
+import { createTicketBlueprintLoader } from './services/ticketBlueprintRegistry.js';
 
 function isTrackableGuildMessage(message) {
   return Boolean(
@@ -45,10 +46,19 @@ export function createBot({
   });
 
   const pendingConfirms = new Map();
+  const blueprintLoader = lotteryStore ? createTicketBlueprintLoader() : null;
   const commandList =
     commands ??
     (statsStore || vcStore || giveawayStore || lotteryStore
-      ? createCommands({ statsStore, vcStore, giveawayStore, lotteryStore, pendingConfirms, logger })
+      ? createCommands({
+          statsStore,
+          vcStore,
+          giveawayStore,
+          lotteryStore,
+          blueprintLoader,
+          pendingConfirms,
+          logger,
+        })
       : allCommands);
   const registry = createCommandRegistry(commandList);
   const dispatch = createDispatcher({
@@ -62,7 +72,14 @@ export function createBot({
       ? createPaginationHandler({ statsStore, vcStore, lotteryStore, logger })
       : null;
   const handleLotteryConfirm = lotteryStore
-    ? createLotteryConfirmHandler({ lotteryStore, pendingConfirms, godIds: config.godIds, client, logger })
+    ? createLotteryConfirmHandler({
+        lotteryStore,
+        pendingConfirms,
+        godIds: config.godIds,
+        blueprintLoader,
+        client,
+        logger,
+      })
     : null;
   const giveawayReactions = giveawayStore ? createGiveawayReactionHandler({ giveawayStore, logger }) : null;
   const giveawayScheduler = giveawayStore

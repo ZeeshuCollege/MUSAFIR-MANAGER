@@ -6,7 +6,7 @@ import { createChannelLockCommands } from './channelLock.js';
 import { createGiveawayCommands } from './giveaway.js';
 import { createLotteryCommands } from './lottery.js';
 import { createBlueprintCommand } from './blueprint.js';
-import { createBlueprintRegistry } from '../services/ticketBlueprintRegistry.js';
+import { createTicketBlueprintLoader } from '../services/ticketBlueprintRegistry.js';
 
 export function createCommands(deps = {}, legacyVcStore = null) {
   const isDirectStore = deps && typeof deps.getUserStats === 'function';
@@ -14,7 +14,9 @@ export function createCommands(deps = {}, legacyVcStore = null) {
   const vcStore = isDirectStore ? legacyVcStore : deps?.vcStore ?? null;
   const giveawayStore = isDirectStore ? null : deps?.giveawayStore ?? null;
   const lotteryStore = isDirectStore ? null : deps?.lotteryStore ?? null;
-  const blueprintRegistry = isDirectStore ? null : deps?.blueprintRegistry ?? createBlueprintRegistry();
+  const blueprintLoader = isDirectStore
+    ? null
+    : deps?.blueprintLoader ?? deps?.blueprintRegistry ?? createTicketBlueprintLoader();
   const pendingConfirms = isDirectStore ? null : deps?.pendingConfirms ?? undefined;
   const logger = isDirectStore ? null : deps?.logger ?? null;
 
@@ -25,8 +27,8 @@ export function createCommands(deps = {}, legacyVcStore = null) {
   list.push(...createChannelLockCommands({ logger }));
   if (giveawayStore) list.push(...createGiveawayCommands({ giveawayStore, logger }));
   if (lotteryStore) {
-    list.push(...createLotteryCommands({ lotteryStore, pendingConfirms, blueprintRegistry, logger }));
-    list.push(createBlueprintCommand({ blueprintRegistry, lotteryStore, logger }));
+    list.push(...createLotteryCommands({ lotteryStore, pendingConfirms, blueprintLoader, logger }));
+    list.push(createBlueprintCommand({ blueprintLoader, lotteryStore, logger }));
   }
   return list;
 }

@@ -1,13 +1,18 @@
-import { DEFAULT_TRIAL_TICKET_PATH, buildLotteryTicketPayload } from '../ui/lotteryView.js';
+import { buildLotteryTicketPayload } from '../ui/lotteryView.js';
 import { renderTicketFromBlueprint } from './ticketRenderer.js';
-import { createBlueprintRegistry } from './ticketBlueprintRegistry.js';
+import {
+  createTicketBlueprintLoader,
+  validateBlueprintSnapshot,
+} from './ticketBlueprintRegistry.js';
 
 /**
- * Resolves user display metadata and Discord CDN avatar URL safely for ticket rendering.
+ * Resolves distinct Discord username, displayName, and CDN avatar URL for ticket rendering.
  */
 export function extractTicketUserProfile({ author, member }) {
-  const username =
+  const displayName =
     member?.displayName ?? author?.globalName ?? author?.username ?? author?.id ?? 'Member';
+  const username =
+    author?.username ?? author?.globalName ?? member?.displayName ?? author?.id ?? 'Member';
   const avatarURL =
     member?.displayAvatarURL?.({ extension: 'png', size: 256 }) ??
     author?.displayAvatarURL?.({ extension: 'png', size: 256 }) ??
@@ -15,20 +20,16 @@ export function extractTicketUserProfile({ author, member }) {
   return {
     id: author?.id ?? member?.id ?? '',
     username,
-    displayName: member?.displayName ?? username,
+    displayName,
     avatarURL,
   };
 }
 
 /**
- * Resolves guild, lottery, and configured event metadata for dynamic ticket fields.
+ * Resolves legacy pre-migration event context strictly for historical lotteries that lack
+ * an immutable snapshot row (`guild_lottery_ticket_blueprints`). Never used for schema v2 lotteries.
  */
-export function buildEventContext({
-  guild = null,
-  lottery = null,
-  blueprintId = null,
-  fallbackHostName = null,
-} = {}) {
+export function buildLegacyEventContext({ guild = null, lottery = null } = {}) {
   const vcChannelId = lottery?.vcChannelId ?? null;
   const cachedVc = vcChannelId ? guild?.channels?.cache?.get?.(vcChannelId) : null;
   const hostId = lottery?.hostId ?? null;
@@ -36,23 +37,18 @@ export function buildEventContext({
   const meta = lottery?.eventMeta ?? {};
 
   const resolvedHost =
-    meta.hostName ??
-    fallbackHostName ??
-    hostMember?.displayName ??
-    hostMember?.user?.username ??
-    '';
-
+    meta.hostName ?? hostMember?.displayName ?? hostMember?.user?.username ?? '';
   const title = meta.title ?? '';
   const displayDate = meta.displayDate ?? '';
   const displayTime = meta.displayTime ?? '';
 
   return {
-    eventId: lottery?.id ?? 'preview-event',
-    lotteryId: lottery?.id ?? 'preview-event',
+    eventId: lottery?.id ?? 'legacy-event',
+    lotteryId: lottery?.id ?? 'legacy-event',
     guildName: guild?.name ?? 'MUSAFIR',
     vcChannel: cachedVc?.name ?? (vcChannelId ? `VC-${vcChannelId.slice(-4)}` : 'TBA'),
     hostName: resolvedHost,
-    blueprintId: lottery?.blueprintId ?? blueprintId ?? '',
+    blueprintId: lottery?.blueprintId ?? '',
     title,
     displayDate,
     displayTime,
@@ -64,78 +60,78 @@ export function buildEventContext({
 }
 
 /**
- * Builds the Discord ticket message + PNG attachment for a registration/preview.
- * Strictly validates assigned blueprint and required event sources; fails closed without fallback.
+ * Renders and builds a ticket DM/thread payload from a lottery's immutable SQLite blueprint snapshot
+ * (or legacy recorded blueprint ONLY for pre-migration historical lotteries without a snapshot).
+ * Fails closed without substituting generic or unrelated ticket images.
  */
 export async function buildRenderedTicketDelivery({
-  blueprintId = null,
-  blueprintRegistry = createBlueprintRegistry(),
+  lottery,
+  snapshot = null,
+  blueprintLoader = createTicketBlueprintLoader(),
+  guild = null,
   user,
   ticketNumber,
   claimedAtMs = Date.now(),
-  eventContext = {},
   renderOptions = {},
 }) {
-  const username = user?.username ?? user?.displayName ?? user?.id ?? 'Member';
+  let blueprint;
+  let imageBuffer;
+  let legacyEventContext = {};
 
-  if (!blueprintId) {
-    return {
-      ok: true,
-      rendered: null,
-      payload: buildLotteryTicketPayload({
-        ticketNumber,
-        username,
-        claimedAtMs,
-        ticketImagePath: DEFAULT_TRIAL_TICKET_PATH,
-      }),
-    };
-  }
-
-  const validation = await blueprintRegistry.validateBlueprint(blueprintId);
-  if (!validation.ok) {
+  if (snapshot) {
+    const snapVal = await validateBlueprintSnapshot(snapshot);
+    if (!snapVal.ok) {
+      return { ok: false, errors: snapVal.errors };
+    }
+    blueprint = snapVal.blueprint;
+    imageBuffer = snapshot.imagePng;
+  } else if (lottery?.blueprintId) {
+    const legacyVal = await blueprintLoader.validateLegacyBlueprint(lottery.blueprintId);
+    if (!legacyVal.ok) {
+      return { ok: false, errors: legacyVal.errors };
+    }
+    blueprint = legacyVal.blueprint;
+    imageBuffer = legacyVal.imageBuffer;
+    legacyEventContext = buildLegacyEventContext({ guild, lottery });
+  } else {
     return {
       ok: false,
-      blueprintId,
-      errors: validation.errors,
+      errors: [
+        'No immutable ticket blueprint snapshot exists for this lottery. Never fall back to a generic ticket.',
+      ],
     };
   }
 
-  const bp = validation.blueprint;
-  if (bp.rejectIfAnyRequiredSourceMissing && bp.requiredEventSources?.length > 0) {
-    const missing = bp.requiredEventSources.filter((src) => {
-      const shortKey = src.startsWith('event.') ? src.slice(6) : src;
-      const val = eventContext?.[src] ?? eventContext?.[shortKey] ?? '';
-      return String(val).trim().length === 0;
+  let rendered;
+  try {
+    rendered = await renderTicketFromBlueprint({
+      blueprint,
+      imageBuffer,
+      user,
+      ticketNumber,
+      claimedAtMs,
+      eventContext: legacyEventContext,
+      ...renderOptions,
     });
-    if (missing.length > 0) {
-      return {
-        ok: false,
-        blueprintId,
-        errors: [
-          `Missing required event field(s): ${missing.join(', ')}. Configure them with \`blueprint event <title> | <date> | <time> | <host>\`.`,
-        ],
-      };
-    }
+  } catch (renderErr) {
+    return {
+      ok: false,
+      errors: [renderErr?.message ?? 'Ticket rendering blocked due to blueprint or placeholder validation error.'],
+    };
   }
 
-  const rendered = await renderTicketFromBlueprint({
-    blueprint: bp,
-    user,
-    ticketNumber,
-    claimedAtMs,
-    eventContext,
-    ...renderOptions,
-  });
-
+  const labelUsername = user?.username ?? user?.displayName ?? user?.id ?? 'Member';
   return {
     ok: true,
     rendered,
     payload: buildLotteryTicketPayload({
       ticketNumber,
-      username,
+      username: labelUsername,
       claimedAtMs,
       ticketImageBuffer: rendered.buffer,
-      ticketImagePath: null,
     }),
   };
 }
+
+// Keep alias export only for any helper importing buildEventContext name safely
+export const buildEventContext = buildLegacyEventContext;
