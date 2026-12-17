@@ -21,28 +21,51 @@ export function extractTicketUserProfile({ author, member }) {
 }
 
 /**
- * Resolves guild & lottery metadata for `EVENT_DYNAMIC` ticket fields without leaking tokens.
+ * Resolves guild, lottery, and configured event metadata for dynamic ticket fields.
  */
-export function buildEventContext({ guild = null, lottery = null, blueprintId = null } = {}) {
+export function buildEventContext({
+  guild = null,
+  lottery = null,
+  blueprintId = null,
+  fallbackHostName = null,
+} = {}) {
   const vcChannelId = lottery?.vcChannelId ?? null;
   const cachedVc = vcChannelId ? guild?.channels?.cache?.get?.(vcChannelId) : null;
   const hostId = lottery?.hostId ?? null;
   const hostMember = hostId ? guild?.members?.cache?.get?.(hostId) : null;
+  const meta = lottery?.eventMeta ?? {};
+
+  const resolvedHost =
+    meta.hostName ??
+    fallbackHostName ??
+    hostMember?.displayName ??
+    hostMember?.user?.username ??
+    '';
+
+  const title = meta.title ?? '';
+  const displayDate = meta.displayDate ?? '';
+  const displayTime = meta.displayTime ?? '';
 
   return {
     eventId: lottery?.id ?? 'preview-event',
     lotteryId: lottery?.id ?? 'preview-event',
     guildName: guild?.name ?? 'MUSAFIR',
     vcChannel: cachedVc?.name ?? (vcChannelId ? `VC-${vcChannelId.slice(-4)}` : 'TBA'),
-    hostName: hostMember?.displayName ?? hostMember?.user?.username ?? 'Host',
+    hostName: resolvedHost,
     blueprintId: lottery?.blueprintId ?? blueprintId ?? '',
+    title,
+    displayDate,
+    displayTime,
+    'event.hostName': resolvedHost,
+    'event.title': title,
+    'event.displayDate': displayDate,
+    'event.displayTime': displayTime,
   };
 }
 
 /**
  * Builds the Discord ticket message + PNG attachment for a registration/preview.
- * When `blueprintId` is assigned, strictly validates and renders that exact blueprint;
- * never falls back silently to another event's blueprint or trial artwork.
+ * Strictly validates assigned blueprint and required event sources; fails closed without fallback.
  */
 export async function buildRenderedTicketDelivery({
   blueprintId = null,
@@ -77,8 +100,26 @@ export async function buildRenderedTicketDelivery({
     };
   }
 
+  const bp = validation.blueprint;
+  if (bp.rejectIfAnyRequiredSourceMissing && bp.requiredEventSources?.length > 0) {
+    const missing = bp.requiredEventSources.filter((src) => {
+      const shortKey = src.startsWith('event.') ? src.slice(6) : src;
+      const val = eventContext?.[src] ?? eventContext?.[shortKey] ?? '';
+      return String(val).trim().length === 0;
+    });
+    if (missing.length > 0) {
+      return {
+        ok: false,
+        blueprintId,
+        errors: [
+          `Missing required event field(s): ${missing.join(', ')}. Configure them with \`blueprint event <title> | <date> | <time> | <host>\`.`,
+        ],
+      };
+    }
+  }
+
   const rendered = await renderTicketFromBlueprint({
-    blueprint: validation.blueprint,
+    blueprint: bp,
     user,
     ticketNumber,
     claimedAtMs,

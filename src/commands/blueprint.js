@@ -2,6 +2,7 @@ import { PermissionFlagsBits, AttachmentBuilder, escapeMarkdown } from 'discord.
 import { BOT_BRAND, COLORS } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import { formatIstDateTime } from '../utils/istTime.js';
+import { sanitizeSecretText } from '../utils/logger.js';
 import { renderTicketFromBlueprint } from '../services/ticketRenderer.js';
 import {
   buildEventContext,
@@ -100,6 +101,71 @@ export function createBlueprintCommand({
         return;
       }
 
+      if (sub === 'event') {
+        if (!lotteryStore) {
+          await message.reply(buildErrorEmbed('Lottery Store Unavailable', 'Lottery system is not enabled.', prefix));
+          return;
+        }
+        const rawSpec = args.slice(1).join(' ');
+        const parts = rawSpec.split('|').map((s) => sanitizeSecretText(s).replace(/[\r\n]/g, ' ').trim());
+        const [title, displayDate, displayTime, hostArg] = parts;
+        if (!title || !displayDate || !displayTime) {
+          await message.reply(
+            buildErrorEmbed(
+              'Event Details Required',
+              `Format: \`${prefix}bp event <Event Title> | <Event Date> | <Event Time> | [Host Name]\`\nExample: \`${prefix}bp event STRANGERZ RAFFLE | DEC 25, 2026 | 09:00 PM IST | RASHIKA\``,
+              prefix
+            )
+          );
+          return;
+        }
+        const hostName =
+          hostArg ||
+          message.member?.displayName ||
+          message.author?.globalName ||
+          message.author?.username ||
+          'HOST';
+
+        const metaRes = lotteryStore.setEventMetadata({
+          guildId: message.guildId,
+          eventMeta: {
+            title: title.slice(0, 80),
+            displayDate: displayDate.slice(0, 40),
+            displayTime: displayTime.slice(0, 40),
+            hostName: hostName.slice(0, 48),
+          },
+        });
+        if (!metaRes.ok) {
+          await message.reply(
+            buildErrorEmbed(
+              'No Lottery Found',
+              `Start a lottery first using \`${prefix}start\`, then set its event details.`,
+              prefix
+            )
+          );
+          return;
+        }
+
+        await message.reply(
+          buildSafeReplyPayload({
+            embeds: [
+              createUiEmbed({
+                title: '🎟️ Event Ticket Details Saved',
+                subtitle: [
+                  `**Title:** ${escapeMarkdown(metaRes.eventMeta.title)}`,
+                  `**Date / Time:** ${escapeMarkdown(metaRes.eventMeta.displayDate)} | ${escapeMarkdown(metaRes.eventMeta.displayTime)}`,
+                  `**Host:** ${escapeMarkdown(metaRes.eventMeta.hostName)}`,
+                ].join('\n'),
+                footerLeft: `Prefix: ${prefix}`,
+                footerRight: BOT_BRAND,
+                color: COLORS.ROSE_PURPLE,
+              }),
+            ],
+          })
+        );
+        return;
+      }
+
       const targetId = String(args[1] ?? '').trim();
       if (!targetId) {
         await message.reply(
@@ -172,16 +238,30 @@ export function createBlueprintCommand({
 
         const claimedAtMs = nowFn();
         const activeLottery = lotteryStore?.getActiveLottery?.(message.guildId) ?? null;
+        const previewCtx = buildEventContext({
+          guild: message.guild,
+          lottery: activeLottery,
+          blueprintId: res.blueprint.id,
+          fallbackHostName: sampleProfile.username,
+        });
+        if (!previewCtx['event.title']) {
+          previewCtx.title = 'STRANGERZ RAFFLE';
+          previewCtx['event.title'] = 'STRANGERZ RAFFLE';
+        }
+        if (!previewCtx['event.displayDate']) {
+          previewCtx.displayDate = 'DEC 25, 2026';
+          previewCtx['event.displayDate'] = 'DEC 25, 2026';
+        }
+        if (!previewCtx['event.displayTime']) {
+          previewCtx.displayTime = '09:00 PM IST';
+          previewCtx['event.displayTime'] = '09:00 PM IST';
+        }
         const rendered = await renderTicketFromBlueprint({
           blueprint: res.blueprint,
           user: sampleProfile,
           ticketNumber: 103,
           claimedAtMs,
-          eventContext: buildEventContext({
-            guild: message.guild,
-            lottery: activeLottery,
-            blueprintId: res.blueprint.id,
-          }),
+          eventContext: previewCtx,
           ...renderOptions,
         });
 
@@ -359,7 +439,7 @@ export function createBlueprintCommand({
       await message.reply(
         buildErrorEmbed(
           'Unknown Blueprint Action',
-          `Valid actions: \`${prefix}bp list\`, \`${prefix}bp validate <id>\`, \`${prefix}bp preview <id> [@user]\`, \`${prefix}bp set <id>\`, \`${prefix}bp reissue @user\`.`,
+          `Valid actions: \`${prefix}bp list\`, \`${prefix}bp validate <id>\`, \`${prefix}bp preview <id> [@user]\`, \`${prefix}bp set <id>\`, \`${prefix}bp event <title> | <date> | <time> | [host]\`, \`${prefix}bp reissue @user\`.`,
           prefix
         )
       );

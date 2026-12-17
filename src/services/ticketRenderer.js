@@ -42,11 +42,13 @@ function formatPlacementValue(rawText, placement) {
   if (placement.padLength > 0 && /^\d+$/.test(clean)) {
     clean = clean.padStart(placement.padLength, '0');
   }
-  let combined = `${placement.prefix ?? ''}${clean}${placement.suffix ?? ''}`;
+  const prefix = placement.prefix ?? '';
+  const hasPrefixAlready = prefix && clean.toUpperCase().startsWith(prefix.toUpperCase());
+  let combined = `${hasPrefixAlready ? '' : prefix}${clean}${placement.suffix ?? ''}`;
   if (placement.uppercase) {
     combined = combined.toUpperCase();
   }
-  return combined.slice(0, 96);
+  return combined.slice(0, 128);
 }
 
 function mapAlignToAnchor(align) {
@@ -83,6 +85,293 @@ async function fetchSafeAvatarBuffer(rawAvatarUrl, fetchImpl) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Removes printed `{PLACEHOLDER}` ink components locally inside configured boxes while
+ * protecting nearby static labels/dividers/frames and restoring textured parchment via
+ * iterative neighborhood diffusion (onion-peel inpainting). Never modifies disk artwork.
+ */
+async function cleanPlaceholderGlyphsInMemory(bgBuffer, imgWidth, imgHeight, dynamicElements) {
+  const { data, info } = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const pixels = new Uint8Array(data);
+  const w = info.width;
+  const h = info.height;
+
+  const lumAt = (x, y) => {
+    const i = (y * w + x) * 4;
+    return (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
+  };
+
+  // Collect global mask of ONLY literal placeholder glyph components across boxes
+  const cleanMask = new Uint8Array(w * h);
+  const protectedMask = new Uint8Array(w * h);
+  const placementOverrides = new Map();
+
+  for (const el of dynamicElements) {
+    for (const p of el.placements) {
+      if (!p.placeholderText) continue;
+
+      const x0 = Math.max(0, Math.round((p.x / 100) * imgWidth));
+      const y0 = Math.max(0, Math.round((p.y / 100) * imgHeight));
+      const boxW = Math.max(2, Math.round((p.width / 100) * imgWidth));
+      const boxH = Math.max(2, Math.round((p.height / 100) * imgHeight));
+      const x1 = Math.min(w, x0 + boxW);
+      const y1 = Math.min(h, y0 + boxH);
+
+      const pad = 16;
+      const wx0 = Math.max(0, x0 - pad);
+      const wy0 = Math.max(0, y0 - pad);
+      const wx1 = Math.min(w, x1 + pad);
+      const wy1 = Math.min(h, y1 + pad);
+      const ww = wx1 - wx0;
+      const wh = wy1 - wy0;
+
+      // Measure bright local parchment baseline (upper quantile)
+      const samples = [];
+      for (let y = wy0; y < wy1; y += 2) {
+        for (let x = wx0; x < wx1; x += 2) {
+          samples.push(lumAt(x, y));
+        }
+      }
+      samples.sort((a, b) => a - b);
+      const parchmentLum = samples[Math.floor(samples.length * 0.72)] ?? 242;
+      const inkThreshold = parchmentLum - 20;
+
+      // Build 8-connected ink components inside padded window
+      const visited = new Uint8Array(ww * wh);
+      const comps = [];
+      for (let y = wy0; y < wy1; y++) {
+        for (let x = wx0; x < wx1; x++) {
+          const widx = (y - wy0) * ww + (x - wx0);
+          if (visited[widx] || lumAt(x, y) >= inkThreshold) continue;
+          const q = [[x, y]];
+          visited[widx] = 1;
+          const compPixels = [];
+          let minX = x;
+          let maxX = x;
+          let minY = y;
+          let maxY = y;
+          let inBox = 0;
+
+          while (q.length > 0) {
+            const [cx, cy] = q.pop();
+            compPixels.push([cx, cy]);
+            if (cx >= x0 && cx < x1 && cy >= y0 && cy < y1) inBox++;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                const nx = cx + dx;
+                const ny = cy + dy;
+                if (nx < wx0 || nx >= wx1 || ny < wy0 || ny >= wy1) continue;
+                const nidx = (ny - wy0) * ww + (nx - wx0);
+                if (!visited[nidx] && lumAt(nx, ny) < inkThreshold) {
+                  visited[nidx] = 1;
+                  q.push([nx, ny]);
+                }
+              }
+            }
+          }
+
+          comps.push({
+            pixels: compPixels,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            spanX: maxX - minX + 1,
+            spanY: maxY - minY + 1,
+            fracInBox: inBox / compPixels.length,
+            centerX: (minX + maxX) / 2,
+            centerY: (minY + maxY) / 2,
+          });
+        }
+      }
+
+      // Filter components: reject wide frame lines, ornaments outside box, and unrelated edge art
+      const candidateComps = comps.filter(
+        (c) =>
+          c.fracInBox >= 0.28 &&
+          c.spanX <= boxW + 18 &&
+          c.spanY <= boxH + 18 &&
+          c.pixels.some(([cx, cy]) => cx >= x0 && cx < x1 && cy >= y0 && cy < y1)
+      );
+
+      // Keep dominant inline band when an adjacent static label overlaps slightly (e.g. TICKET NO.)
+      let keptComps = candidateComps;
+      const isRotatedVertical = Math.abs(p.rotateDeg % 180) === 90;
+      if (!isRotatedVertical && candidateComps.length > 2) {
+        const sortedY = [...candidateComps].sort((a, b) => a.centerY - b.centerY);
+        const bands = [[sortedY[0]]];
+        for (let i = 1; i < sortedY.length; i++) {
+          const prevBand = bands[bands.length - 1];
+          const avgY = prevBand.reduce((s, c) => s + c.centerY, 0) / prevBand.length;
+          if (Math.abs(sortedY[i].centerY - avgY) <= Math.max(16, boxH * 0.42)) {
+            prevBand.push(sortedY[i]);
+          } else {
+            bands.push([sortedY[i]]);
+          }
+        }
+        if (bands.length > 1) {
+          bands.sort((a, b) => {
+            const scoreA = a.reduce((s, c) => s + c.pixels.length * c.fracInBox, 0);
+            const scoreB = b.reduce((s, c) => s + c.pixels.length * c.fracInBox, 0);
+            return scoreB - scoreA;
+          });
+          keptComps = bands[0];
+        }
+      }
+
+      // Separate tiny leading static punctuation fragments on left-aligned inline fields (e.g. "N:")
+      if (!isRotatedVertical && p.align === 'left' && keptComps.length > 3) {
+        const sortedX = [...keptComps].sort((a, b) => a.minX - b.minX);
+        const splitIdx = sortedX.findIndex((c, idx) => idx > 0 && c.minX - sortedX[idx - 1].maxX > 12);
+        if (splitIdx > 0 && splitIdx <= 2) {
+          keptComps = sortedX.slice(splitIdx);
+        }
+      }
+
+      // Rescue low baseline underscores/descenders (e.g. `_` in `{EVENT_TITLE}`) that fall horizontally
+      // inside the kept placeholder span and within <= 14px immediately below the placeholder line
+      if (!isRotatedVertical && keptComps.length > 0) {
+        const kMinX = Math.min(...keptComps.map((c) => c.minX));
+        const kMaxX = Math.max(...keptComps.map((c) => c.maxX));
+        const kMinY = Math.min(...keptComps.map((c) => c.minY));
+        const kMaxY = Math.max(...keptComps.map((c) => c.maxY));
+        const keptSetBefore = new Set(keptComps);
+
+        for (const c of comps) {
+          if (keptSetBefore.has(c)) continue;
+          if (
+            c.spanX <= boxW &&
+            c.spanY <= 22 &&
+            c.pixels.length <= 1200 &&
+            c.minX >= kMinX - 4 &&
+            c.maxX <= kMaxX + 4 &&
+            c.minY >= kMinY - 4 &&
+            c.maxY <= kMaxY + 14
+          ) {
+            keptComps.push(c);
+          }
+        }
+      }
+
+      const keptSet = new Set(keptComps);
+      for (const c of comps) {
+        if (!keptSet.has(c)) {
+          for (const [cx, cy] of c.pixels) {
+            protectedMask[cy * w + cx] = 1;
+          }
+        }
+      }
+
+      let cleanedMinX = Infinity;
+      let cleanedMaxX = -Infinity;
+      let cleanedMinY = Infinity;
+      let cleanedMaxY = -Infinity;
+
+      // Mark kept placeholder pixels + 3px anti-alias halo (never touching protectedMask)
+      for (const c of keptComps) {
+        for (const [cx, cy] of c.pixels) {
+          cleanedMinX = Math.min(cleanedMinX, cx);
+          cleanedMaxX = Math.max(cleanedMaxX, cx);
+          cleanedMinY = Math.min(cleanedMinY, cy);
+          cleanedMaxY = Math.max(cleanedMaxY, cy);
+          for (let dy = -3; dy <= 3; dy++) {
+            for (let dx = -3; dx <= 3; dx++) {
+              const nx = cx + dx;
+              const ny = cy + dy;
+              if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+              const nidx = ny * w + nx;
+              if (!protectedMask[nidx]) {
+                cleanMask[nidx] = 1;
+              }
+            }
+          }
+        }
+      }
+
+      // Record refined inline placement center if static prefix was cleanly skipped
+      if (Number.isFinite(cleanedMinX) && !isRotatedVertical && p.align === 'left') {
+        placementOverrides.set(p, {
+          leftPx: Math.max(x0, cleanedMinX),
+          centerYPx: (cleanedMinY + cleanedMaxY) / 2,
+          rightPx: Math.max(x1, cleanedMaxX + 12),
+        });
+      }
+    }
+  }
+
+  // Onion-peel texture-preserving restoration from clean parchment neighbors
+  const remaining = [];
+  for (let i = 0; i < w * h; i++) {
+    if (cleanMask[i]) remaining.push(i);
+  }
+
+  const workingMask = new Uint8Array(cleanMask);
+  let active = remaining;
+  for (let pass = 0; pass < 32 && active.length > 0; pass++) {
+    const nextActive = [];
+    const filledThisPass = [];
+    for (const idx of active) {
+      const x = idx % w;
+      const y = (idx / w) | 0;
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let weightSum = 0;
+
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+          const nidx = ny * w + nx;
+          if (workingMask[nidx]) continue;
+          const dist2 = dx * dx + dy * dy;
+          const wt = 1 / dist2;
+          const pOff = nidx * 4;
+          sumR += pixels[pOff] * wt;
+          sumG += pixels[pOff + 1] * wt;
+          sumB += pixels[pOff + 2] * wt;
+          weightSum += wt;
+        }
+      }
+
+      if (weightSum > 0) {
+        // Subtle deterministic grain matches paper fiber variance without flat patches
+        const grain = (((x * 37 + y * 73) & 3) - 1.5) * 1.1;
+        const pOff = idx * 4;
+        pixels[pOff] = Math.min(255, Math.max(0, Math.round(sumR / weightSum + grain)));
+        pixels[pOff + 1] = Math.min(255, Math.max(0, Math.round(sumG / weightSum + grain)));
+        pixels[pOff + 2] = Math.min(255, Math.max(0, Math.round(sumB / weightSum + grain)));
+        filledThisPass.push(idx);
+      } else {
+        nextActive.push(idx);
+      }
+    }
+    for (const idx of filledThisPass) {
+      workingMask[idx] = 0;
+    }
+    if (filledThisPass.length === 0) break;
+    active = nextActive;
+  }
+
+  const cleanedBuffer = await sharp(pixels, { raw: { width: w, height: h, channels: 4 } })
+    .png()
+    .toBuffer();
+
+  return { cleanedBuffer, placementOverrides };
 }
 
 async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, avatarBuffer, initialChar }) {
@@ -135,8 +424,8 @@ async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, 
     baseLayer = await sharp(
       Buffer.from(
         `<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">` +
-          `<rect width="${targetW}" height="${targetH}" fill="#261b2c" />` +
-          `<text x="${targetW / 2}" y="${targetH / 2}" font-family="Arial, sans-serif" font-weight="bold" font-size="${fontPx}" fill="#f5e6ec" text-anchor="middle" dominant-baseline="central">${safeInitial}</text>` +
+          `<rect width="${targetW}" height="${targetH}" fill="#40583B" />` +
+          `<text x="${targetW / 2}" y="${targetH / 2}" font-family="Arial, sans-serif" font-weight="bold" font-size="${fontPx}" fill="#fcf5da" text-anchor="middle" dominant-baseline="central">${safeInitial}</text>` +
           `</svg>`
       )
     )
@@ -160,58 +449,115 @@ function resolveDynamicRawValue(element, placement, { user, ticketNumber, claime
   if (element.classification === 'USER_DYNAMIC') {
     const userMap = {
       username: user?.username ?? user?.displayName ?? user?.id ?? 'Member',
+      'discord.username': user?.username ?? user?.displayName ?? user?.id ?? 'Member',
       displayName: user?.displayName ?? user?.username ?? user?.id ?? 'Member',
+      'discord.displayName': user?.displayName ?? user?.username ?? user?.id ?? 'Member',
       userId: String(user?.id ?? ''),
+      'discord.userId': String(user?.id ?? ''),
       ticketNumber: String(ticketNumber),
+      'ticket.number': String(ticketNumber),
       claimDate: formatClaimDateForPlacement(claimedAtMs, placement.dateFormat),
+      'ticket.claimedAtDisplay': formatClaimDateForPlacement(claimedAtMs, placement.dateFormat),
     };
     return userMap[element.source] ?? '';
   }
 
   if (element.classification === 'EVENT_DYNAMIC') {
-    const val = eventContext?.[element.source] ?? element.fallbackValue ?? '';
+    const src = element.source ?? '';
+    const shortKey = src.startsWith('event.') ? src.slice(6) : src;
+    const val = eventContext?.[src] ?? eventContext?.[shortKey] ?? element.fallbackValue ?? '';
     return String(val);
   }
 
   return '';
 }
 
-function buildBoxClippedTextSvg(clipId, rawValue, placement, imgWidth, imgHeight) {
-  const boxLeft = (placement.x / 100) * imgWidth;
+async function fitTextSize({ safeText, placement, initialFontSize, availFlowPx, availCrossPx }) {
+  if (placement.fitText !== 'shrink-to-fit' || !safeText) {
+    return initialFontSize;
+  }
+
+  let fontSize = Math.min(initialFontSize, Math.max(10, Math.floor(availCrossPx)));
+  const probeW = Math.max(600, Math.round(availFlowPx * 4));
+  const probeH = Math.max(200, Math.round(fontSize * 2.4));
+  const letterSpacingAttr =
+    placement.letterSpacing !== 0 ? ` letter-spacing="${placement.letterSpacing}"` : '';
+
+  const probeSvg = Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${probeW}" height="${probeH}">` +
+      `<text x="20" y="${probeH / 2}"` +
+      ` font-family="${escapeXml(placement.fontFamily)}"` +
+      ` font-size="${fontSize}"` +
+      ` font-weight="${escapeXml(placement.fontWeight)}"` +
+      `${letterSpacingAttr}` +
+      ` fill="#000000" text-anchor="start" dominant-baseline="central">${safeText}</text>` +
+      `</svg>`
+  );
+
+  try {
+    const trimmed = await sharp(probeSvg).trim().toBuffer({ resolveWithObject: true });
+    const measuredW = trimmed.info.width;
+    const measuredH = trimmed.info.height;
+    if (measuredW > availFlowPx || measuredH > availCrossPx) {
+      const ratio = Math.min(availFlowPx / measuredW, availCrossPx / measuredH) * 0.96;
+      fontSize = Math.max(10, Math.floor(fontSize * ratio));
+    }
+  } catch {
+    // Fallback heuristic if probe fails on unusual blank glyphs
+    const estWidth = safeText.length * fontSize * 0.62;
+    if (estWidth > availFlowPx) {
+      fontSize = Math.max(10, Math.floor((fontSize * availFlowPx) / estWidth));
+    }
+  }
+
+  return fontSize;
+}
+
+async function buildTextOverlayItem(clipId, rawValue, placement, overrideBox, imgWidth, imgHeight) {
+  const boxLeft = overrideBox?.leftPx ?? (placement.x / 100) * imgWidth;
   const boxTop = (placement.y / 100) * imgHeight;
-  const boxW = (placement.width / 100) * imgWidth;
-  const boxH = (placement.height / 100) * imgHeight;
+  const boxRight = overrideBox?.rightPx ?? boxLeft + (placement.width / 100) * imgWidth;
+  const boxW = Math.max(4, boxRight - boxLeft);
+  const boxH = Math.max(4, (placement.height / 100) * imgHeight);
 
-  let textX = boxLeft;
-  if (placement.align === 'center') textX = boxLeft + boxW / 2;
-  else if (placement.align === 'right') textX = boxLeft + boxW;
+  const isRotatedVertical = Math.abs(placement.rotateDeg % 180) === 90;
+  const availFlowPx = (isRotatedVertical ? boxH : boxW) * 0.94;
+  const availCrossPx = (isRotatedVertical ? boxW : boxH) * 0.90;
 
-  let textY = boxTop + boxH / 2;
-  if (placement.baseline === 'top') textY = boxTop;
-  else if (placement.baseline === 'bottom') textY = boxTop + boxH;
-
-  const fontSize =
+  const initialFontSize =
     placement.fontSizePct !== null
       ? Math.max(6, Math.round((placement.fontSizePct / 100) * imgHeight))
       : Math.round(placement.fontSizePx);
 
   const safeText = escapeXml(formatPlacementValue(rawValue, placement));
+  const fontSize = await fitTextSize({
+    safeText,
+    placement,
+    initialFontSize,
+    availFlowPx,
+    availCrossPx,
+  });
+
+  let textX = boxLeft;
+  if (placement.align === 'center') textX = boxLeft + boxW / 2;
+  else if (placement.align === 'right') textX = boxLeft + boxW;
+
+  let textY = overrideBox?.centerYPx ?? boxTop + boxH / 2;
+  if (!overrideBox?.centerYPx) {
+    if (placement.baseline === 'top') textY = boxTop;
+    else if (placement.baseline === 'bottom') textY = boxTop + boxH;
+  }
+
   const anchor = mapAlignToAnchor(placement.align);
   const baseline = mapBaseline(placement.baseline);
-  const centerX = (boxLeft + boxW / 2).toFixed(2);
-  const centerY = (boxTop + boxH / 2).toFixed(2);
+  const rotCx = (boxLeft + boxW / 2).toFixed(2);
+  const rotCy = textY.toFixed(2);
   const transformAttr =
-    placement.rotateDeg !== 0 ? ` transform="rotate(${placement.rotateDeg} ${centerX} ${centerY})"` : '';
+    placement.rotateDeg !== 0 ? ` transform="rotate(${placement.rotateDeg} ${rotCx} ${rotCy})"` : '';
   const letterSpacingAttr =
     placement.letterSpacing !== 0 ? ` letter-spacing="${placement.letterSpacing}"` : '';
 
-  const clipDef =
-    `<clipPath id="${clipId}">` +
-    `<rect x="${boxLeft.toFixed(2)}" y="${boxTop.toFixed(2)}" width="${boxW.toFixed(2)}" height="${boxH.toFixed(2)}" />` +
-    `</clipPath>`;
-
-  const textNode =
-    `<g clip-path="url(#${clipId})">` +
+  const textEl =
     `<text x="${textX.toFixed(2)}" y="${textY.toFixed(2)}"` +
     ` font-family="${escapeXml(placement.fontFamily)}"` +
     ` font-size="${fontSize}"` +
@@ -220,16 +566,29 @@ function buildBoxClippedTextSvg(clipId, rawValue, placement, imgWidth, imgHeight
     ` fill="${escapeXml(placement.color)}"` +
     ` text-anchor="${anchor}"` +
     ` dominant-baseline="${baseline}"` +
-    `${transformAttr}>${safeText}</text>` +
-    `</g>`;
+    `${transformAttr}>${safeText}</text>`;
 
-  return { clipDef, textNode };
+  // When shrink-to-fit already guaranteed non-overflowing fit, skip tight box clip so tall
+  // cursive ascenders/descenders are never clipped; otherwise hard-clip to declared box
+  if (placement.fitText === 'shrink-to-fit' || isRotatedVertical) {
+    return { clipDef: '', textNode: textEl };
+  }
+
+  const clipDef =
+    `<clipPath id="${clipId}">` +
+    `<rect x="${boxLeft.toFixed(2)}" y="${boxTop.toFixed(2)}" width="${boxW.toFixed(2)}" height="${boxH.toFixed(2)}" />` +
+    `</clipPath>`;
+
+  return {
+    clipDef,
+    textNode: `<g clip-path="url(#${clipId})">${textEl}</g>`,
+  };
 }
 
 /**
- * Renders a personalized ticket PNG strictly over the explicitly permitted dynamic boxes
- * (`EVENT_DYNAMIC`, `USER_DYNAMIC`, `MANUAL_DYNAMIC`) and `avatar` slots, skipping all
- * `BAKED` regions and hard-clipping text inside its declared box boundaries.
+ * Renders a personalized ticket PNG over the user's untouched original blueprint artwork
+ * (preserving exact dimensions & aspect ratio), running background-aware placeholder cleanup
+ * when configured, auto-fitting text cleanly, and compositing clipped avatar + SVG layers.
  */
 export async function renderTicketFromBlueprint({
   blueprint,
@@ -239,10 +598,22 @@ export async function renderTicketFromBlueprint({
   eventContext = {},
   fetchImpl = globalThis.fetch,
 }) {
-  const bgBuffer = await fs.readFile(blueprint.imagePath);
+  let bgBuffer = await fs.readFile(blueprint.imagePath);
   const bgMeta = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
   const imgWidth = bgMeta.width;
   const imgHeight = bgMeta.height;
+
+  let placementOverrides = new Map();
+  if (blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup') {
+    const cleanRes = await cleanPlaceholderGlyphsInMemory(
+      bgBuffer,
+      imgWidth,
+      imgHeight,
+      blueprint.dynamicElements
+    );
+    bgBuffer = cleanRes.cleanedBuffer;
+    placementOverrides = cleanRes.placementOverrides;
+  }
 
   const avatarBuffer = await fetchSafeAvatarBuffer(user?.avatarURL, fetchImpl);
   const initialChar = stripControlChars(user?.username ?? user?.displayName ?? 'M');
@@ -276,23 +647,24 @@ export async function renderTicketFromBlueprint({
       if (String(rawValue).trim().length === 0) continue;
 
       const clipId = `bpclip_${clipCounter++}`;
-      const { clipDef, textNode } = buildBoxClippedTextSvg(
+      const { clipDef, textNode } = await buildTextOverlayItem(
         clipId,
         rawValue,
         placement,
+        placementOverrides.get(placement) ?? null,
         imgWidth,
         imgHeight
       );
-      clipDefs.push(clipDef);
+      if (clipDef) clipDefs.push(clipDef);
       textGroups.push(textNode);
     }
   }
 
   if (textGroups.length > 0) {
+    const defsBlock = clipDefs.length > 0 ? `<defs>${clipDefs.join('')}</defs>` : '';
     const overlaySvg = Buffer.from(
       `<svg xmlns="http://www.w3.org/2000/svg" width="${imgWidth}" height="${imgHeight}" viewBox="0 0 ${imgWidth} ${imgHeight}">` +
-        `<defs>${clipDefs.join('')}</defs>` +
-        `${textGroups.join('')}` +
+        `${defsBlock}${textGroups.join('')}` +
         `</svg>`
     );
     compositeLayers.push({ input: overlaySvg, left: 0, top: 0 });

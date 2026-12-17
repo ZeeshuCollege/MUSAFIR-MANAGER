@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS guild_lotteries (
   channel_id TEXT NOT NULL,
   vc_channel_id TEXT,
   blueprint_id TEXT,
+  event_meta_json TEXT,
   host_id TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
   started_at_ms INTEGER NOT NULL CHECK (started_at_ms > 0),
@@ -203,6 +204,7 @@ export function openDatabase(dbPath = ':memory:') {
     ensureColumns(db, 'guild_lotteries', [
       ['vc_channel_id', 'vc_channel_id TEXT'],
       ['blueprint_id', 'blueprint_id TEXT'],
+      ['event_meta_json', 'event_meta_json TEXT'],
     ]);
     db.exec('COMMIT;');
   } catch (err) {

@@ -1,0 +1,157 @@
+{
+  "schemaVersion": 1,
+  "blueprintId": "strangerz-raffle-v1",
+  "displayName": "Vintage Sage Raffle Ticket",
+  "image": "background.png",
+  "canvas": {
+    "width": 2172,
+    "height": 724,
+    "aspectRatio": "3:1",
+    "format": "png"
+  },
+  "coordinateSystem": {
+    "unit": "normalized",
+    "origin": "top-left",
+    "range": "0..1",
+    "description": "x, y, width and height are fractions of the full canvas dimensions. Convert to pixels using canvas.width and canvas.height."
+  },
+  "designRules": {
+    "preserveOriginalArtwork": true,
+    "preserveAspectRatio": true,
+    "neverOverwriteSourceImage": true,
+    "renderOutputFormat": "png",
+    "renderAtSourceDimensions": true,
+    "staticArtworkMustNotBeRedrawn": true,
+    "notes": [
+      "Use this exact background image as the ticket blueprint.",
+      "Only fields listed under dynamicFields may be changed.",
+      "Keep the ornamental border, hanging decorations, dotted perforation lines, wreath, bow, glass illustrations, sparkles, flourishes and all other artwork untouched.",
+      "The placeholder strings are printed in the source image. Clear only the corresponding placeholder text area before drawing its replacement; do not cover nearby ornaments or static labels.",
+      "The avatar placeholder silhouette is inside the wreath. Replace only the inner circular portrait area and preserve the surrounding wreath and bow."
+    ]
+  },
+  "staticText": [
+    {
+      "id": "subtitle",
+      "value": "Raffle Event",
+      "location": "main panel",
+      "editable": false
+    },
+    {
+      "id": "participationTagline",
+      "value": "JOIN • PARTICIPATE • WIN",
+      "location": "main panel",
+      "editable": false
+    },
+    {
+      "id": "ticketNumberLabel",
+      "value": "TICKET NO.",
+      "location": "right stub plaque",
+      "editable": false
+    },
+    {
+      "id": "claimedDateLabel",
+      "value": "CLAIMED ON:",
+      "location": "below right stub plaque",
+      "editable": false
+    }
+  ],
+  "dynamicFields": {
+    "hostName": {
+      "source": "event.hostName",
+      "placeholderText": "{HOST_NAME}",
+      "box": { "x": 0.047, "y": 0.15, "width": 0.045, "height": 0.68 },
+      "rotationDegrees": 270,
+      "font": { "family": "sans-serif", "weight": 700, "sizePx": 32, "color": "#40583B", "uppercase": true, "letterSpacingPx": 2 },
+      "align": "center",
+      "verticalAlign": "middle",
+      "maxLines": 1
+    },
+    "eventTitle": {
+      "source": "event.title",
+      "placeholderText": "{EVENT_TITLE}",
+      "box": { "x": 0.145, "y": 0.245, "width": 0.475, "height": 0.19 },
+      "font": { "family": "serif", "weight": 700, "sizePx": 112, "color": "#40583B" },
+      "align": "center",
+      "verticalAlign": "middle",
+      "maxLines": 1,
+      "fitText": "shrink-to-fit"
+    },
+    "eventDate": {
+      "source": "event.displayDate",
+      "placeholderText": "{EVENT_DATE}",
+      "box": { "x": 0.222, "y": 0.655, "width": 0.158, "height": 0.075 },
+      "font": { "family": "sans-serif", "weight": 600, "sizePx": 39, "color": "#526A4A", "letterSpacingPx": 3 },
+      "align": "center",
+      "verticalAlign": "middle",
+      "maxLines": 1,
+      "fitText": "shrink-to-fit"
+    },
+    "eventTime": {
+      "source": "event.displayTime",
+      "placeholderText": "{EVENT_TIME}",
+      "box": { "x": 0.397, "y": 0.655, "width": 0.19, "height": 0.075 },
+      "font": { "family": "sans-serif", "weight": 600, "sizePx": 39, "color": "#526A4A", "letterSpacingPx": 3 },
+      "align": "center",
+      "verticalAlign": "middle",
+      "maxLines": 1,
+      "fitText": "shrink-to-fit"
+    },
+    "userAvatar": {
+      "source": "discord.userAvatar",
+      "placeholder": "generic silhouette inside the wreath",
+      "box": { "x": 0.8011, "y": 0.2472, "width": 0.0792, "height": 0.2376 },
+      "shape": "circle",
+      "fit": "cover",
+      "preserveWreath": true
+    },
+    "username": {
+      "source": "discord.username",
+      "placeholderText": "{Username}",
+      "box": { "x": 0.744, "y": 0.545, "width": 0.19, "height": 0.09 },
+      "font": { "family": "cursive", "weight": 500, "sizePx": 52, "color": "#526A4A" },
+      "align": "center",
+      "verticalAlign": "middle",
+      "maxLines": 1,
+      "fitText": "shrink-to-fit"
+    },
+    "ticketNumber": {
+      "source": "ticket.number",
+      "placeholderText": "{TICKET_NUMBER}",
+      "box": { "x": 0.748, "y": 0.715, "width": 0.185, "height": 0.085 },
+      "font": { "family": "serif", "weight": 700, "sizePx": 56, "color": "#40583B" },
+      "align": "center",
+      "verticalAlign": "middle",
+      "maxLines": 1,
+      "fitText": "shrink-to-fit",
+      "preserveLeadingZeros": true
+    },
+    "claimDate": {
+      "source": "ticket.claimedAtDisplay",
+      "placeholderText": "{CLAIM_DATE}",
+      "box": { "x": 0.813, "y": 0.827, "width": 0.108, "height": 0.045 },
+      "font": { "family": "sans-serif", "weight": 600, "sizePx": 21, "color": "#526A4A", "letterSpacingPx": 1.5 },
+      "align": "left",
+      "verticalAlign": "middle",
+      "maxLines": 1,
+      "fitText": "shrink-to-fit"
+    }
+  },
+  "placeholderCleanup": {
+    "method": "background-aware-local-cleanup",
+    "instructions": [
+      "Remove only the literal placeholder glyphs listed in dynamicFields.placeholderText within their corresponding boxes.",
+      "Do not erase the entire field box where nearby artwork or static labels are present.",
+      "For text fields, restore the parchment texture locally before drawing the final value. Avoid a flat opaque rectangle if it creates a visible patch.",
+      "For userAvatar, replace the silhouette only inside the circular portrait mask."
+    ]
+  },
+  "validation": {
+    "requiredEventSources": ["event.hostName", "event.title", "event.displayDate", "event.displayTime"],
+    "requiredUserSources": ["discord.username", "discord.userAvatar"],
+    "requiredTicketSources": ["ticket.number", "ticket.claimedAtDisplay"],
+    "rejectIfAnyRequiredSourceMissing": true,
+    "rejectIfAnyFieldOutsideCanvas": true,
+    "previewBeforeDelivery": true
+  }
+}

@@ -7,7 +7,7 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 export const DEFAULT_BLUEPRINTS_ROOT = path.join(PROJECT_ROOT, 'assets', 'ticket-blueprints');
 
 export const BLUEPRINT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const ELEMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const ELEMENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const SAFE_BASENAME_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const ALLOWED_IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/;
@@ -44,6 +44,11 @@ export const USER_DYNAMIC_SOURCES = new Set([
   'userId',
   'ticketNumber',
   'claimDate',
+  'discord.username',
+  'discord.displayName',
+  'discord.userId',
+  'ticket.number',
+  'ticket.claimedAtDisplay',
 ]);
 export const EVENT_DYNAMIC_SOURCES = new Set([
   'eventId',
@@ -52,6 +57,13 @@ export const EVENT_DYNAMIC_SOURCES = new Set([
   'vcChannel',
   'hostName',
   'blueprintId',
+  'title',
+  'displayDate',
+  'displayTime',
+  'event.hostName',
+  'event.title',
+  'event.displayDate',
+  'event.displayTime',
 ]);
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_JSON_BYTES = 64 * 1024;
@@ -92,18 +104,23 @@ function checkPct(value, label, errors, { min = 0, max = 100, exclusiveMin = fal
   return value;
 }
 
-function extractBox(raw, label, errors) {
+function extractBox(raw, label, errors, { scaleFactor = 1 } = {}) {
   const src = isPlainObject(raw?.box) ? raw.box : raw;
-  const x = checkPct(src?.x, `${label}.x`, errors);
-  const y = checkPct(src?.y, `${label}.y`, errors);
-  const width = checkPct(src?.width, `${label}.width`, errors, { min: 0, max: 100, exclusiveMin: true });
-  const height = checkPct(src?.height, `${label}.height`, errors, { min: 0, max: 100, exclusiveMin: true });
+  const rawX = typeof src?.x === 'number' ? src.x * scaleFactor : src?.x;
+  const rawY = typeof src?.y === 'number' ? src.y * scaleFactor : src?.y;
+  const rawW = typeof src?.width === 'number' ? src.width * scaleFactor : src?.width;
+  const rawH = typeof src?.height === 'number' ? src.height * scaleFactor : src?.height;
 
-  if (x !== null && width !== null && x + width > 100.01) {
-    errors.push(`"${label}" x + width (${x + width}%) exceeds 100% image boundary.`);
+  const x = checkPct(rawX, `${label}.x`, errors);
+  const y = checkPct(rawY, `${label}.y`, errors);
+  const width = checkPct(rawW, `${label}.width`, errors, { min: 0, max: 100, exclusiveMin: true });
+  const height = checkPct(rawH, `${label}.height`, errors, { min: 0, max: 100, exclusiveMin: true });
+
+  if (x !== null && width !== null && x + width > 100.05) {
+    errors.push(`"${label}" x + width (${(x + width).toFixed(2)}%) exceeds 100% image boundary.`);
   }
-  if (y !== null && height !== null && y + height > 100.01) {
-    errors.push(`"${label}" y + height (${y + height}%) exceeds 100% image boundary.`);
+  if (y !== null && height !== null && y + height > 100.05) {
+    errors.push(`"${label}" y + height (${(y + height).toFixed(2)}%) exceeds 100% image boundary.`);
   }
   return { x, y, width, height };
 }
@@ -129,50 +146,45 @@ function boxesOverlap(a, b, eps = 0.01) {
   );
 }
 
-function validateDynamicPlacement(raw, defaults, label, errors) {
+function validateDynamicPlacement(raw, defaults, label, errors, { scaleFactor = 1 } = {}) {
   if (!isPlainObject(raw)) {
     errors.push(`"${label}" must be a placement object.`);
     return null;
   }
 
-  const merged = { ...defaults, ...raw };
-  const box = extractBox(merged, label, errors);
+  const fontNested = isPlainObject(raw.font) ? raw.font : isPlainObject(defaults?.font) ? defaults.font : {};
+  const merged = { ...defaults, ...fontNested, ...raw };
+  const box = extractBox(merged, label, errors, { scaleFactor });
 
-  const fontFamily = typeof merged.fontFamily === 'string' ? merged.fontFamily.trim() : '';
+  const fontFamily = typeof (merged.fontFamily ?? merged.family) === 'string'
+    ? String(merged.fontFamily ?? merged.family).trim()
+    : '';
   if (!FONT_FAMILY_RE.test(fontFamily)) {
     errors.push(`"${label}.fontFamily" must match allowed font name characters.`);
   }
 
-  const hasPct = merged.fontSizePct !== undefined;
-  const hasPx = merged.fontSize !== undefined;
+  const rawSizePct = merged.fontSizePct;
+  const rawSizePx = merged.fontSize ?? merged.sizePx;
+  const hasPct = rawSizePct !== undefined;
+  const hasPx = rawSizePx !== undefined;
   if (!hasPct && !hasPx) {
-    errors.push(`"${label}" must specify "fontSizePct" (preferred) or "fontSize".`);
+    errors.push(`"${label}" must specify "fontSizePct" or "fontSize"/"sizePx".`);
   }
 
   let fontSizePct = null;
   let fontSizePx = null;
   if (hasPct) {
-    if (
-      typeof merged.fontSizePct !== 'number' ||
-      !Number.isFinite(merged.fontSizePct) ||
-      merged.fontSizePct < 0.5 ||
-      merged.fontSizePct > 40
-    ) {
+    if (typeof rawSizePct !== 'number' || !Number.isFinite(rawSizePct) || rawSizePct < 0.5 || rawSizePct > 40) {
       errors.push(`"${label}.fontSizePct" must be between 0.5 and 40.`);
     } else {
-      fontSizePct = merged.fontSizePct;
+      fontSizePct = rawSizePct;
     }
   }
   if (hasPx) {
-    if (
-      typeof merged.fontSize !== 'number' ||
-      !Number.isFinite(merged.fontSize) ||
-      merged.fontSize < 6 ||
-      merged.fontSize > 400
-    ) {
+    if (typeof rawSizePx !== 'number' || !Number.isFinite(rawSizePx) || rawSizePx < 6 || rawSizePx > 400) {
       errors.push(`"${label}.fontSize" must be between 6 and 400 px.`);
     } else {
-      fontSizePx = merged.fontSize;
+      fontSizePx = rawSizePx;
     }
   }
 
@@ -186,45 +198,39 @@ function validateDynamicPlacement(raw, defaults, label, errors) {
     errors.push(`"${label}.align" must be one of: left, center, right.`);
   }
 
-  const baseline = merged.baseline !== undefined ? String(merged.baseline).trim().toLowerCase() : 'middle';
+  const rawBaseline = merged.baseline ?? merged.verticalAlign ?? 'middle';
+  const baseline = String(rawBaseline).trim().toLowerCase();
   if (!VALID_BASELINES.has(baseline)) {
     errors.push(`"${label}.baseline" must be one of: top, middle, bottom.`);
   }
 
-  const fontWeight = merged.fontWeight !== undefined ? String(merged.fontWeight).trim().toLowerCase() : '';
+  const rawWeight = merged.fontWeight ?? merged.weight ?? '';
+  const fontWeight = String(rawWeight).trim().toLowerCase();
   if (!FONT_WEIGHT_RE.test(fontWeight)) {
     errors.push(`"${label}.fontWeight" must be normal, bold, or 100..900.`);
   }
 
   let letterSpacing = 0;
-  if (merged.letterSpacing !== undefined) {
-    if (
-      typeof merged.letterSpacing !== 'number' ||
-      !Number.isFinite(merged.letterSpacing) ||
-      merged.letterSpacing < -10 ||
-      merged.letterSpacing > 50
-    ) {
+  const rawSpacing = merged.letterSpacing ?? merged.letterSpacingPx;
+  if (rawSpacing !== undefined) {
+    if (typeof rawSpacing !== 'number' || !Number.isFinite(rawSpacing) || rawSpacing < -10 || rawSpacing > 50) {
       errors.push(`"${label}.letterSpacing" must be between -10 and 50.`);
     } else {
-      letterSpacing = merged.letterSpacing;
+      letterSpacing = rawSpacing;
     }
   }
 
   let rotateDeg = 0;
-  if (merged.rotateDeg !== undefined) {
-    if (
-      typeof merged.rotateDeg !== 'number' ||
-      !Number.isFinite(merged.rotateDeg) ||
-      merged.rotateDeg < -45 ||
-      merged.rotateDeg > 45
-    ) {
-      errors.push(`"${label}.rotateDeg" must be between -45 and 45 degrees.`);
+  const rawRot = merged.rotateDeg ?? merged.rotationDegrees;
+  if (rawRot !== undefined) {
+    if (typeof rawRot !== 'number' || !Number.isFinite(rawRot) || rawRot < -360 || rawRot > 360) {
+      errors.push(`"${label}.rotateDeg" must be between -360 and 360 degrees.`);
     } else {
-      rotateDeg = merged.rotateDeg;
+      rotateDeg = rawRot;
     }
   }
 
-  let padLength = 0;
+  let padLength = merged.preserveLeadingZeros ? 4 : 0;
   if (merged.padLength !== undefined) {
     if (!Number.isInteger(merged.padLength) || merged.padLength < 0 || merged.padLength > 10) {
       errors.push(`"${label}.padLength" must be an integer between 0 and 10.`);
@@ -233,7 +239,8 @@ function validateDynamicPlacement(raw, defaults, label, errors) {
     }
   }
 
-  const dateFormat = merged.dateFormat !== undefined ? String(merged.dateFormat).trim() : 'ist_datetime';
+  const defaultDateFormat = scaleFactor === 100 ? 'ist_date_upper' : 'ist_datetime';
+  const dateFormat = merged.dateFormat !== undefined ? String(merged.dateFormat).trim() : defaultDateFormat;
   if (!VALID_DATE_FORMATS.has(dateFormat)) {
     errors.push(`"${label}.dateFormat" must be ist_datetime, ist_date_upper, or ist_date_short.`);
   }
@@ -249,21 +256,24 @@ function validateDynamicPlacement(raw, defaults, label, errors) {
     align,
     baseline,
     rotateDeg,
+    fitText: typeof merged.fitText === 'string' ? merged.fitText.trim().toLowerCase() : null,
     prefix: merged.prefix !== undefined ? String(merged.prefix).slice(0, 24) : '',
     suffix: merged.suffix !== undefined ? String(merged.suffix).slice(0, 24) : '',
     padLength,
     uppercase: Boolean(merged.uppercase),
     dateFormat,
+    placeholderText:
+      typeof merged.placeholderText === 'string' ? merged.placeholderText.trim().slice(0, 64) : null,
   };
 }
 
-function validateAvatarPlacement(raw, label, errors) {
+function validateAvatarPlacement(raw, label, errors, { scaleFactor = 1 } = {}) {
   if (!isPlainObject(raw)) {
     errors.push(`"${label}" must be a placement object.`);
     return null;
   }
 
-  const box = extractBox(raw, label, errors);
+  const box = extractBox(raw, label, errors, { scaleFactor });
 
   const shape = typeof raw.shape === 'string' ? raw.shape.trim().toLowerCase() : '';
   if (!VALID_AVATAR_SHAPES.has(shape)) {
@@ -285,7 +295,7 @@ function validateAvatarPlacement(raw, label, errors) {
   }
 
   const cropObj = isPlainObject(raw.crop) ? raw.crop : {};
-  const rawFit = raw.cropFit ?? cropObj.fit;
+  const rawFit = raw.cropFit ?? cropObj.fit ?? raw.fit;
   const cropFit = typeof rawFit === 'string' ? rawFit.trim().toLowerCase() : '';
   if (!VALID_CROP_FITS.has(cropFit)) {
     errors.push(`"${label}.crop.fit" must be cover or contain.`);
@@ -306,6 +316,7 @@ function validateAvatarPlacement(raw, label, errors) {
       fit: cropFit,
       position: cropPosition,
     },
+    preserveWreath: Boolean(raw.preserveWreath),
   };
 }
 
@@ -323,10 +334,17 @@ function resolveContainedRealPath(rootRealPath, targetPath) {
   return realTarget;
 }
 
+function mapSourceToClassification(rawSource) {
+  const src = String(rawSource ?? '').trim();
+  if (EVENT_DYNAMIC_SOURCES.has(src)) return 'EVENT_DYNAMIC';
+  if (USER_DYNAMIC_SOURCES.has(src)) return 'USER_DYNAMIC';
+  return null;
+}
+
 /**
- * Discovers, security-checks, and validates per-image ticket blueprints including complete
- * text inventory, BAKED/EVENT_DYNAMIC/USER_DYNAMIC/MANUAL_DYNAMIC classifications,
- * non-overlapping bounding boxes, typography, and avatar geometry.
+ * Discovers, security-checks, and validates per-image ticket blueprints across both:
+ * - Classified `textElements` (`0..100%`) blueprints, and
+ * - `schemaVersion: 1` (`0..1` normalized fraction) event blueprints (`strangerz-raffle-v1`).
  */
 export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_ROOT } = {}) {
   const resolvedRoot = path.resolve(blueprintsRoot);
@@ -338,44 +356,15 @@ export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_RO
     return fs.realpathSync(resolvedRoot);
   }
 
-  async function validateBlueprint(rawId) {
-    const blueprintId = String(rawId ?? '').trim();
+  async function validateDirectory(dirRealPath, folderName) {
     const errors = [];
-
-    if (!BLUEPRINT_ID_RE.test(blueprintId)) {
-      return {
-        ok: false,
-        blueprintId,
-        errors: ['Invalid blueprint ID. Use 1–64 lowercase letters, digits, hyphens, or underscores.'],
-      };
-    }
-
-    const rootRealPath = getRealRoot();
-    if (!rootRealPath) {
-      return {
-        ok: false,
-        blueprintId,
-        errors: ['Blueprints directory does not exist (`assets/ticket-blueprints/`).'],
-      };
-    }
-
-    const candidateDir = path.join(rootRealPath, blueprintId);
-    const dirRealPath = resolveContainedRealPath(rootRealPath, candidateDir);
-    if (!dirRealPath || !fs.statSync(dirRealPath).isDirectory()) {
-      return {
-        ok: false,
-        blueprintId,
-        errors: [`Blueprint folder "${blueprintId}" was not found inside ticket-blueprints.`],
-      };
-    }
-
     const jsonCandidate = path.join(dirRealPath, 'blueprint.json');
     const jsonRealPath = resolveContainedRealPath(dirRealPath, jsonCandidate);
     if (!jsonRealPath || !fs.statSync(jsonRealPath).isFile()) {
       return {
         ok: false,
-        blueprintId,
-        errors: [`Missing "blueprint.json" inside blueprint "${blueprintId}".`],
+        blueprintId: folderName,
+        errors: [`Missing "blueprint.json" inside blueprint "${folderName}".`],
       };
     }
 
@@ -383,7 +372,7 @@ export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_RO
     if (jsonStat.size > MAX_JSON_BYTES) {
       return {
         ok: false,
-        blueprintId,
+        blueprintId: folderName,
         errors: [`"blueprint.json" exceeds ${MAX_JSON_BYTES} byte limit.`],
       };
     }
@@ -394,7 +383,7 @@ export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_RO
     } catch (err) {
       return {
         ok: false,
-        blueprintId,
+        blueprintId: folderName,
         errors: [`Invalid JSON in "blueprint.json": ${err.message}`],
       };
     }
@@ -402,13 +391,20 @@ export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_RO
     if (!isPlainObject(parsed) || hasForbiddenKeys(parsed)) {
       return {
         ok: false,
-        blueprintId,
+        blueprintId: folderName,
         errors: ['"blueprint.json" must be a plain JSON object without forbidden prototype keys.'],
       };
     }
 
-    if (String(parsed.id ?? '').trim() !== blueprintId) {
-      errors.push(`Blueprint "id" ("${String(parsed.id ?? '')}") must match folder name "${blueprintId}".`);
+    const isSchemaV1 = parsed.schemaVersion === 1 || isPlainObject(parsed.dynamicFields);
+    const declaredId = String(parsed.blueprintId ?? parsed.id ?? '').trim();
+    const effectiveId = isSchemaV1 ? declaredId : folderName;
+
+    if (!BLUEPRINT_ID_RE.test(declaredId)) {
+      errors.push(`Invalid blueprint ID "${declaredId}".`);
+    }
+    if (!isSchemaV1 && declaredId !== folderName) {
+      errors.push(`Blueprint "id" ("${declaredId}") must match folder name "${folderName}".`);
     }
 
     const imageFilename = String(parsed.imageFilename ?? parsed.image ?? '').trim();
@@ -444,13 +440,18 @@ export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_RO
       }
     }
 
-    if (!isPlainObject(parsed.dimensions)) {
-      errors.push('Missing required "dimensions" object (`{ width, height }`).');
+    const dimObj = isPlainObject(parsed.dimensions)
+      ? parsed.dimensions
+      : isPlainObject(parsed.canvas)
+        ? parsed.canvas
+        : null;
+    if (!dimObj) {
+      errors.push('Missing required "dimensions" or "canvas" object (`{ width, height }`).');
     } else {
-      const cfgW = parsed.dimensions.width;
-      const cfgH = parsed.dimensions.height;
+      const cfgW = dimObj.width;
+      const cfgH = dimObj.height;
       if (!Number.isInteger(cfgW) || cfgW < 1 || cfgW > 10000 || !Number.isInteger(cfgH) || cfgH < 1 || cfgH > 10000) {
-        errors.push('"dimensions.width" and "dimensions.height" must be integers between 1 and 10000.');
+        errors.push('Configured width and height must be integers between 1 and 10000.');
       } else if (realWidth !== null && realHeight !== null && (cfgW !== realWidth || cfgH !== realHeight)) {
         errors.push(
           `Configured dimensions (${cfgW}x${cfgH}) do not match actual image dimensions (${realWidth}x${realHeight}).`
@@ -458,163 +459,238 @@ export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_RO
       }
     }
 
-    // Validate avatar placement(s)
     let avatars = [];
-    if (parsed.avatar === undefined || parsed.avatar === null) {
-      errors.push('Missing required field "avatar".');
-    } else {
-      const rawAvatars = Array.isArray(parsed.avatar) ? parsed.avatar : [parsed.avatar];
-      if (rawAvatars.length === 0 || rawAvatars.length > 5) {
-        errors.push('"avatar" must contain 1 to 5 placements.');
-      } else {
-        avatars = rawAvatars.map((av, i) => validateAvatarPlacement(av, `avatar[${i}]`, errors)).filter(Boolean);
-      }
-    }
-
-    // Validate explicit classified textElements inventory
-    const rawElements = parsed.textElements;
     const bakedElements = [];
     const dynamicElements = [];
-    const seenElementIds = new Set();
+    let placeholderCleanup = null;
+    let requiredEventSources = [];
+    let rejectIfAnyRequiredSourceMissing = false;
 
-    if (!Array.isArray(rawElements) || rawElements.length === 0) {
-      errors.push('Missing required non-empty "textElements" inventory declaring every visible text element.');
-    } else if (rawElements.length > MAX_TEXT_ELEMENTS) {
-      errors.push(`"textElements" exceeds maximum ${MAX_TEXT_ELEMENTS} entries.`);
-    } else {
-      for (let i = 0; i < rawElements.length; i++) {
-        const rawEl = rawElements[i];
-        const ctx = `textElements[${i}]`;
-        if (!isPlainObject(rawEl)) {
-          errors.push(`"${ctx}" must be an object.`);
-          continue;
-        }
+    if (isSchemaV1) {
+      const scaleFactor = parsed.coordinateSystem?.range === '0..1' ? 100 : 1;
 
-        const elId = typeof rawEl.id === 'string' ? rawEl.id.trim() : '';
-        if (!ELEMENT_ID_RE.test(elId)) {
-          errors.push(`"${ctx}.id" must match [a-z0-9][a-z0-9_-]{0,63}.`);
-          continue;
-        }
-        if (seenElementIds.has(elId)) {
-          errors.push(`Duplicate text element id "${elId}".`);
-          continue;
-        }
-        seenElementIds.add(elId);
-
-        const label = typeof rawEl.label === 'string' ? rawEl.label.trim().slice(0, 160) : '';
-        if (!label) {
-          errors.push(`"${ctx}.label" must describe the text element.`);
-        }
-
-        const classification = typeof rawEl.classification === 'string' ? rawEl.classification.trim() : '';
-        if (!VALID_CLASSIFICATIONS.has(classification)) {
-          errors.push(
-            `"${ctx}.classification" ("${classification}") must be one of: BAKED, EVENT_DYNAMIC, USER_DYNAMIC, MANUAL_DYNAMIC.`
-          );
-          continue;
-        }
-
-        if (classification === 'BAKED') {
-          const box = extractBox(rawEl, `${ctx}(${elId})`, errors);
+      if (Array.isArray(parsed.staticText)) {
+        for (const st of parsed.staticText) {
+          if (!isPlainObject(st)) continue;
           bakedElements.push({
+            id: String(st.id ?? 'static'),
+            label: String(st.value ?? ''),
+            classification: 'BAKED',
+            box: null,
+          });
+        }
+      }
+
+      if (!isPlainObject(parsed.dynamicFields) || Object.keys(parsed.dynamicFields).length === 0) {
+        errors.push('Missing required "dynamicFields" object for schemaVersion 1 blueprint.');
+      } else {
+        for (const [key, rawField] of Object.entries(parsed.dynamicFields)) {
+          if (!isPlainObject(rawField)) {
+            errors.push(`"dynamicFields.${key}" must be an object.`);
+            continue;
+          }
+          const src = String(rawField.source ?? '').trim();
+          if (key === 'userAvatar' || key === 'avatar' || src === 'discord.userAvatar') {
+            const av = validateAvatarPlacement(rawField, `dynamicFields.${key}`, errors, { scaleFactor });
+            if (av) avatars.push(av);
+            continue;
+          }
+
+          const classification = mapSourceToClassification(src);
+          if (!classification) {
+            errors.push(`"dynamicFields.${key}.source" ("${src}") is not a supported user/event/ticket source.`);
+            continue;
+          }
+
+          const isHostBox = src === 'event.hostName' && !parsed.staticText?.some((s) => /hosted by/i.test(String(s.value)));
+          const placementDefaults = isHostBox && !rawField.prefix ? { prefix: 'HOSTED BY: ' } : {};
+          const p = validateDynamicPlacement(rawField, placementDefaults, `dynamicFields.${key}`, errors, { scaleFactor });
+          if (p) {
+            dynamicElements.push({
+              id: key,
+              label: key,
+              classification,
+              source: src,
+              text: null,
+              fallbackValue: '',
+              placements: [p],
+            });
+          }
+        }
+      }
+
+      if (avatars.length === 0) {
+        errors.push('Missing required user avatar placement inside "dynamicFields".');
+      }
+
+      if (isPlainObject(parsed.placeholderCleanup)) {
+        placeholderCleanup = {
+          method: String(parsed.placeholderCleanup.method ?? 'background-aware-local-cleanup'),
+        };
+      }
+      if (isPlainObject(parsed.validation)) {
+        if (Array.isArray(parsed.validation.requiredEventSources)) {
+          requiredEventSources = parsed.validation.requiredEventSources.map((s) => String(s));
+        }
+        rejectIfAnyRequiredSourceMissing = Boolean(parsed.validation.rejectIfAnyRequiredSourceMissing);
+      }
+    } else {
+      // Classified textElements schema
+      if (parsed.avatar === undefined || parsed.avatar === null) {
+        errors.push('Missing required field "avatar".');
+      } else {
+        const rawAvatars = Array.isArray(parsed.avatar) ? parsed.avatar : [parsed.avatar];
+        if (rawAvatars.length === 0 || rawAvatars.length > 5) {
+          errors.push('"avatar" must contain 1 to 5 placements.');
+        } else {
+          avatars = rawAvatars.map((av, i) => validateAvatarPlacement(av, `avatar[${i}]`, errors)).filter(Boolean);
+        }
+      }
+
+      const rawElements = parsed.textElements;
+      const seenElementIds = new Set();
+
+      if (!Array.isArray(rawElements) || rawElements.length === 0) {
+        errors.push('Missing required non-empty "textElements" inventory declaring every visible text element.');
+      } else if (rawElements.length > MAX_TEXT_ELEMENTS) {
+        errors.push(`"textElements" exceeds maximum ${MAX_TEXT_ELEMENTS} entries.`);
+      } else {
+        for (let i = 0; i < rawElements.length; i++) {
+          const rawEl = rawElements[i];
+          const ctx = `textElements[${i}]`;
+          if (!isPlainObject(rawEl)) {
+            errors.push(`"${ctx}" must be an object.`);
+            continue;
+          }
+
+          const elId = typeof rawEl.id === 'string' ? rawEl.id.trim() : '';
+          if (!ELEMENT_ID_RE.test(elId)) {
+            errors.push(`"${ctx}.id" must match [a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}.`);
+            continue;
+          }
+          if (seenElementIds.has(elId)) {
+            errors.push(`Duplicate text element id "${elId}".`);
+            continue;
+          }
+          seenElementIds.add(elId);
+
+          const label = typeof rawEl.label === 'string' ? rawEl.label.trim().slice(0, 160) : '';
+          if (!label) {
+            errors.push(`"${ctx}.label" must describe the text element.`);
+          }
+
+          const classification = typeof rawEl.classification === 'string' ? rawEl.classification.trim() : '';
+          if (!VALID_CLASSIFICATIONS.has(classification)) {
+            errors.push(
+              `"${ctx}.classification" ("${classification}") must be one of: BAKED, EVENT_DYNAMIC, USER_DYNAMIC, MANUAL_DYNAMIC.`
+            );
+            continue;
+          }
+
+          if (classification === 'BAKED') {
+            const box = extractBox(rawEl, `${ctx}(${elId})`, errors);
+            bakedElements.push({
+              id: elId,
+              label,
+              classification: 'BAKED',
+              box,
+            });
+            continue;
+          }
+
+          let source = null;
+          let manualText = null;
+          if (classification === 'USER_DYNAMIC') {
+            source = typeof rawEl.source === 'string' ? rawEl.source.trim() : '';
+            if (!USER_DYNAMIC_SOURCES.has(source)) {
+              errors.push(`"${ctx}.source" for USER_DYNAMIC is invalid.`);
+            }
+          } else if (classification === 'EVENT_DYNAMIC') {
+            source = typeof rawEl.source === 'string' ? rawEl.source.trim() : '';
+            if (!EVENT_DYNAMIC_SOURCES.has(source)) {
+              errors.push(`"${ctx}.source" for EVENT_DYNAMIC is invalid.`);
+            }
+          } else if (classification === 'MANUAL_DYNAMIC') {
+            const rawManual = rawEl.text ?? rawEl.value;
+            manualText = typeof rawManual === 'string' ? rawManual.trim() : '';
+            if (!manualText || manualText.length > 128) {
+              errors.push(`"${ctx}" (MANUAL_DYNAMIC) requires explicit admin-configured "text" (1..128 chars).`);
+            }
+          }
+
+          const placementDefaults = {
+            fontFamily: rawEl.fontFamily,
+            fontSizePct: rawEl.fontSizePct,
+            fontSize: rawEl.fontSize,
+            fontWeight: rawEl.fontWeight,
+            letterSpacing: rawEl.letterSpacing,
+            color: rawEl.color,
+            align: rawEl.align,
+            baseline: rawEl.baseline,
+            rotateDeg: rawEl.rotateDeg,
+            fitText: rawEl.fitText,
+            prefix: rawEl.prefix,
+            suffix: rawEl.suffix,
+            padLength: rawEl.padLength,
+            uppercase: rawEl.uppercase,
+            dateFormat: rawEl.dateFormat,
+            placeholderText: rawEl.placeholderText,
+          };
+
+          const rawPlacements = rawEl.placements !== undefined ? rawEl.placements : [rawEl];
+          if (
+            !Array.isArray(rawPlacements) ||
+            rawPlacements.length === 0 ||
+            rawPlacements.length > MAX_PLACEMENTS_PER_ELEMENT
+          ) {
+            errors.push(`"${ctx}.placements" must contain 1 to ${MAX_PLACEMENTS_PER_ELEMENT} entries.`);
+            continue;
+          }
+
+          const validatedPlacements = rawPlacements
+            .map((p, pIdx) => validateDynamicPlacement(p, placementDefaults, `${ctx}(${elId})[${pIdx}]`, errors))
+            .filter(Boolean);
+
+          dynamicElements.push({
             id: elId,
             label,
-            classification: 'BAKED',
-            box,
+            classification,
+            source,
+            text: manualText,
+            fallbackValue: rawEl.fallbackValue !== undefined ? String(rawEl.fallbackValue).slice(0, 128) : '',
+            placements: validatedPlacements,
           });
-          continue;
-        }
-
-        // Dynamic classifications (EVENT_DYNAMIC, USER_DYNAMIC, MANUAL_DYNAMIC)
-        let source = null;
-        let manualText = null;
-        if (classification === 'USER_DYNAMIC') {
-          source = typeof rawEl.source === 'string' ? rawEl.source.trim() : '';
-          if (!USER_DYNAMIC_SOURCES.has(source)) {
-            errors.push(
-              `"${ctx}.source" for USER_DYNAMIC must be one of: ${[...USER_DYNAMIC_SOURCES].join(', ')}.`
-            );
-          }
-        } else if (classification === 'EVENT_DYNAMIC') {
-          source = typeof rawEl.source === 'string' ? rawEl.source.trim() : '';
-          if (!EVENT_DYNAMIC_SOURCES.has(source)) {
-            errors.push(
-              `"${ctx}.source" for EVENT_DYNAMIC must be one of: ${[...EVENT_DYNAMIC_SOURCES].join(', ')}.`
-            );
-          }
-        } else if (classification === 'MANUAL_DYNAMIC') {
-          const rawManual = rawEl.text ?? rawEl.value;
-          manualText = typeof rawManual === 'string' ? rawManual.trim() : '';
-          if (!manualText || manualText.length > 128) {
-            errors.push(`"${ctx}" (MANUAL_DYNAMIC) requires explicit admin-configured "text" (1..128 chars).`);
-          }
-        }
-
-        const placementDefaults = {
-          fontFamily: rawEl.fontFamily,
-          fontSizePct: rawEl.fontSizePct,
-          fontSize: rawEl.fontSize,
-          fontWeight: rawEl.fontWeight,
-          letterSpacing: rawEl.letterSpacing,
-          color: rawEl.color,
-          align: rawEl.align,
-          baseline: rawEl.baseline,
-          rotateDeg: rawEl.rotateDeg,
-          prefix: rawEl.prefix,
-          suffix: rawEl.suffix,
-          padLength: rawEl.padLength,
-          uppercase: rawEl.uppercase,
-          dateFormat: rawEl.dateFormat,
-        };
-
-        const rawPlacements = rawEl.placements !== undefined ? rawEl.placements : [rawEl];
-        if (!Array.isArray(rawPlacements) || rawPlacements.length === 0 || rawPlacements.length > MAX_PLACEMENTS_PER_ELEMENT) {
-          errors.push(`"${ctx}.placements" must contain 1 to ${MAX_PLACEMENTS_PER_ELEMENT} entries.`);
-          continue;
-        }
-
-        const validatedPlacements = rawPlacements
-          .map((p, pIdx) => validateDynamicPlacement(p, placementDefaults, `${ctx}(${elId})[${pIdx}]`, errors))
-          .filter(Boolean);
-
-        dynamicElements.push({
-          id: elId,
-          label,
-          classification,
-          source,
-          text: manualText,
-          fallbackValue: rawEl.fallbackValue !== undefined ? String(rawEl.fallbackValue).slice(0, 128) : '',
-          placements: validatedPlacements,
-        });
-      }
-    }
-
-    // Strict non-overlap verification: dynamic overlays & avatars MUST NEVER intersect BAKED artwork
-    for (const baked of bakedElements) {
-      for (let i = 0; i < avatars.length; i++) {
-        if (boxesOverlap(avatars[i], baked.box)) {
-          errors.push(`Avatar placement [${i}] overlaps BAKED static artwork element "${baked.id}".`);
         }
       }
-      for (const dyn of dynamicElements) {
-        for (let pIdx = 0; pIdx < dyn.placements.length; pIdx++) {
-          if (boxesOverlap(dyn.placements[pIdx], baked.box)) {
-            errors.push(
-              `Dynamic element "${dyn.id}" placement [${pIdx}] overlaps BAKED static artwork element "${baked.id}".`
-            );
+
+      for (const baked of bakedElements) {
+        if (!baked.box) continue;
+        for (let i = 0; i < avatars.length; i++) {
+          if (boxesOverlap(avatars[i], baked.box)) {
+            errors.push(`Avatar placement [${i}] overlaps BAKED static artwork element "${baked.id}".`);
+          }
+        }
+        for (const dyn of dynamicElements) {
+          for (let pIdx = 0; pIdx < dyn.placements.length; pIdx++) {
+            if (boxesOverlap(dyn.placements[pIdx], baked.box)) {
+              errors.push(
+                `Dynamic element "${dyn.id}" placement [${pIdx}] overlaps BAKED static artwork element "${baked.id}".`
+              );
+            }
           }
         }
       }
     }
 
     if (errors.length > 0) {
-      return { ok: false, blueprintId, errors };
+      return { ok: false, blueprintId: effectiveId || folderName, errors };
     }
 
     return {
       ok: true,
       blueprint: Object.freeze({
-        id: blueprintId,
+        id: effectiveId,
+        folderName,
         dirPath: dirRealPath,
         imageFilename,
         imagePath: imageRealPath,
@@ -622,6 +698,9 @@ export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_RO
         avatar: avatars,
         bakedElements,
         dynamicElements,
+        placeholderCleanup,
+        requiredEventSources,
+        rejectIfAnyRequiredSourceMissing,
       }),
     };
   }
@@ -634,13 +713,56 @@ export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_RO
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       if (entry.name.startsWith('.')) continue;
-      results.push(await validateBlueprint(entry.name));
+      const dirRealPath = resolveContainedRealPath(rootRealPath, path.join(rootRealPath, entry.name));
+      if (!dirRealPath) continue;
+      results.push(await validateDirectory(dirRealPath, entry.name));
     }
     return results.sort((a, b) => {
       const idA = a.ok ? a.blueprint.id : a.blueprintId;
       const idB = b.ok ? b.blueprint.id : b.blueprintId;
       return idA.localeCompare(idB);
     });
+  }
+
+  async function validateBlueprint(rawId) {
+    const blueprintId = String(rawId ?? '').trim();
+    if (!BLUEPRINT_ID_RE.test(blueprintId)) {
+      return {
+        ok: false,
+        blueprintId,
+        errors: ['Invalid blueprint ID. Use 1–64 lowercase letters, digits, hyphens, or underscores.'],
+      };
+    }
+
+    const rootRealPath = getRealRoot();
+    if (!rootRealPath) {
+      return {
+        ok: false,
+        blueprintId,
+        errors: ['Blueprints directory does not exist (`assets/ticket-blueprints/`).'],
+      };
+    }
+
+    // Check direct folder match first, then scan validated blueprint folders by declared blueprintId
+    const directDir = resolveContainedRealPath(rootRealPath, path.join(rootRealPath, blueprintId));
+    if (directDir && fs.statSync(directDir).isDirectory()) {
+      const directRes = await validateDirectory(directDir, blueprintId);
+      if (directRes.ok || directRes.blueprintId === blueprintId) {
+        return directRes;
+      }
+    }
+
+    const all = await listBlueprints();
+    const matched = all.find((item) =>
+      item.ok ? item.blueprint.id === blueprintId : item.blueprintId === blueprintId
+    );
+    if (matched) return matched;
+
+    return {
+      ok: false,
+      blueprintId,
+      errors: [`Blueprint "${blueprintId}" was not found inside ticket-blueprints.`],
+    };
   }
 
   return Object.freeze({
