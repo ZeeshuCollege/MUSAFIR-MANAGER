@@ -110,18 +110,35 @@ async function handleVcSet({ message, args, prefix, isGod, lotteryStore }) {
     return;
   }
 
-  lotteryStore.setRequiredVcChannel({
+  const setRes = lotteryStore.setRequiredVcChannel({
     guildId: message.guildId,
     channelId: channel.id,
     actorId: message.author.id,
   });
+
+  if (!setRes.ok) {
+    await message.reply(
+      buildSafeReplyPayload({
+        embeds: [
+          createUiEmbed({
+            title: 'No Lottery Found',
+            subtitle: `Start a lottery first using \`${prefix}start\`, then set its VC / Stage with \`${prefix}vc set <#voice-or-stage>\`.`,
+            footerLeft: `Prefix: ${prefix}`,
+            footerRight: BOT_BRAND,
+            color: COLORS.ROSE_ERROR,
+          }),
+        ],
+      })
+    );
+    return;
+  }
 
   await message.reply(
     buildSafeReplyPayload({
       embeds: [
         createUiEmbed({
           title: 'Lottery VC Channel Set',
-          subtitle: `Winners must be connected to <#${channel.id}> during lottery draws.`,
+          subtitle: `Winners must be connected to <#${channel.id}> for this lottery's reminders and draws.`,
           footerLeft: `Prefix: ${prefix}`,
           footerRight: BOT_BRAND,
           color: COLORS.ROSE_PURPLE,

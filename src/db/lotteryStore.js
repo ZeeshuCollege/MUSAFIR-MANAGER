@@ -86,6 +86,7 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
     ON CONFLICT (guild_id)
     DO UPDATE SET vc_channel_id = excluded.vc_channel_id, updated_by = excluded.updated_by, updated_at = excluded.updated_at
   `);
+  const deleteVcSettingStmt = db.prepare(`DELETE FROM guild_lottery_settings WHERE guild_id = ?`);
   const updateLotteryVcStmt = db.prepare(`
     UPDATE guild_lotteries SET vc_channel_id = ?, updated_at = ? WHERE id = ? AND guild_id = ?
   `);
@@ -181,8 +182,9 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
         if (getActiveStmt.get(gId)) {
           return { ok: false, reason: 'already_active' };
         }
-        const presetVc = getVcSettingStmt.get(gId)?.vc_channel_id ?? null;
-        insertLotteryStmt.run(lotteryId, gId, cId, presetVc, hId, nowMs, isoNow, isoNow);
+        // Every new lottery begins with no inherited VC requirement
+        insertLotteryStmt.run(lotteryId, gId, cId, null, hId, nowMs, isoNow, isoNow);
+        deleteVcSettingStmt.run(gId);
         const created = getActiveStmt.get(gId);
         return { ok: true, lottery: mapLotteryRow(created, 0, 0) };
       });
@@ -195,27 +197,27 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
       const isoNow = new Date(nowFn()).toISOString();
 
       return runInTransaction(() => {
-        upsertVcSettingStmt.run(gId, cId, aId, isoNow);
-        const latest = getActiveStmt.get(gId) ?? getLatestStmt.get(gId);
-        if (latest) {
-          updateLotteryVcStmt.run(cId, isoNow, latest.id, gId);
+        const target = getActiveStmt.get(gId) ?? getLatestStmt.get(gId);
+        if (!target) {
+          return { ok: false, reason: 'no_lottery' };
         }
-        return { guildId: gId, vcChannelId: cId, lotteryId: latest?.id ?? null };
+        upsertVcSettingStmt.run(gId, cId, aId, isoNow);
+        updateLotteryVcStmt.run(cId, isoNow, target.id, gId);
+        return { ok: true, guildId: gId, vcChannelId: cId, lotteryId: target.id };
       });
     },
 
     getRequiredVcChannel(guildId) {
       const gId = assertSnowflake(guildId, 'guildId');
       const latest = getActiveStmt.get(gId) ?? getLatestStmt.get(gId);
-      return latest?.vc_channel_id ?? getVcSettingStmt.get(gId)?.vc_channel_id ?? null;
+      return latest?.vc_channel_id ?? null;
     },
 
     listTicketRecipients(guildId) {
       const gId = assertSnowflake(guildId, 'guildId');
       const lottery = getActiveStmt.get(gId) ?? getLatestStmt.get(gId);
       if (!lottery) return { lottery: null, userIds: [], requiredVcChannelId: null };
-      const requiredVcChannelId =
-        lottery.vc_channel_id ?? getVcSettingStmt.get(gId)?.vc_channel_id ?? null;
+      const requiredVcChannelId = lottery.vc_channel_id ?? null;
       const userIds = listRecipientsStmt
         .all(lottery.id, MAX_REMINDER_RECIPIENTS)
         .map((r) => r.user_id);
@@ -299,7 +301,7 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
         const lottery = getLatestStmt.get(gId);
         if (!lottery) return { ok: false, reason: 'no_lottery' };
 
-        const requiredVc = lottery.vc_channel_id ?? getVcSettingStmt.get(gId)?.vc_channel_id ?? null;
+        const requiredVc = lottery.vc_channel_id ?? null;
         if (!requiredVc) return { ok: false, reason: 'vc_not_set' };
 
         const existingWinner = getWinnerByPosStmt.get(lottery.id, pos);
@@ -333,7 +335,7 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
         const lottery = getLatestStmt.get(gId);
         if (!lottery) return { ok: false, reason: 'no_lottery' };
 
-        const requiredVc = lottery.vc_channel_id ?? getVcSettingStmt.get(gId)?.vc_channel_id ?? null;
+        const requiredVc = lottery.vc_channel_id ?? null;
         if (!requiredVc) return { ok: false, reason: 'vc_not_set' };
 
         const prevWinner = getWinnerByPosStmt.get(lottery.id, pos);

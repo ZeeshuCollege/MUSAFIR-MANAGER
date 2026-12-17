@@ -438,13 +438,25 @@ export function createLotteryCommands({
 
     async execute({ message, prefix }) {
       const recipients = lotteryStore.listTicketRecipients(message.guildId);
-      if (!recipients.lottery || recipients.userIds.length === 0) {
+      if (!recipients.lottery) {
+        await message.reply(
+          buildErrorEmbed('No Lottery Found', `Start a lottery first using \`${prefix}start\`.`, prefix)
+        );
+        return;
+      }
+      if (!recipients.requiredVcChannelId) {
         await message.reply(
           buildErrorEmbed(
-            'No Ticket Holders',
-            'No members have claimed a lottery ticket yet.',
+            'Voice / Stage Channel Not Set',
+            `Reminders cannot start until a channel is set. Run \`${prefix}vc set <#voice-or-stage>\` first.`,
             prefix
           )
+        );
+        return;
+      }
+      if (recipients.userIds.length === 0) {
+        await message.reply(
+          buildErrorEmbed('No Ticket Holders', 'No members have claimed a lottery ticket yet.', prefix)
         );
         return;
       }

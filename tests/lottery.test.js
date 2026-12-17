@@ -18,6 +18,7 @@ const GUILD_1 = '111111111111111111';
 const GUILD_2 = '222222222222222222';
 const LOT_CHANNEL = '333333333333333333';
 const VC_CHANNEL = '999999999999999991';
+const VC_CHANNEL_2 = '999999999999999993';
 const GOD_USER = '807611873313685504';
 const EVENT_MOD = '444444444444444444';
 const USER_1 = '555555555555555555';
@@ -50,6 +51,11 @@ test('lotteryStore enforces single active lottery, sequential tickets, rollback,
   const db = openDatabase(':memory:');
   let now = Date.UTC(2026, 11, 16, 16, 0, 0);
   const store = createLotteryStore(db, { nowFn: () => now });
+
+  // Setting VC before any lottery exists must fail closed cleanly
+  const noLotVc = store.setRequiredVcChannel({ guildId: GUILD_1, channelId: VC_CHANNEL, actorId: GOD_USER });
+  assert.equal(noLotVc.ok, false);
+  assert.equal(noLotVc.reason, 'no_lottery');
 
   const started = store.startLottery({ guildId: GUILD_1, channelId: LOT_CHANNEL, hostId: GOD_USER });
   assert.equal(started.ok, true);
@@ -115,6 +121,20 @@ test('lotteryStore enforces single active lottery, sequential tickets, rollback,
   // End lottery closes future claims
   assert.equal(store.endLottery({ guildId: GUILD_1 }).ok, true);
   assert.equal(store.claimTicket({ guildId: GUILD_1, userId: '999999999999999992' }).reason, 'no_active_lottery');
+
+  // New lottery MUST reset required VC channel so old VC does not carry over
+  now += 1000;
+  const started2 = store.startLottery({ guildId: GUILD_1, channelId: LOT_CHANNEL, hostId: GOD_USER });
+  assert.equal(started2.ok, true);
+  assert.equal(started2.lottery.vcChannelId, null);
+  assert.equal(store.getRequiredVcChannel(GUILD_1), null);
+  assert.equal(store.listTicketRecipients(GUILD_1).requiredVcChannelId, null);
+  assert.equal(store.claimTicket({ guildId: GUILD_1, userId: USER_1 }).ok, true);
+  assert.equal(store.drawPosition({ guildId: GUILD_1, position: 1 }).reason, 'vc_not_set');
+  const setVc2 = store.setRequiredVcChannel({ guildId: GUILD_1, channelId: VC_CHANNEL_2, actorId: GOD_USER });
+  assert.equal(setVc2.ok, true);
+  assert.equal(store.getRequiredVcChannel(GUILD_1), VC_CHANNEL_2);
+  assert.equal(store.drawPosition({ guildId: GUILD_1, position: 1 }).ok, true);
 
   db.close();
 });
@@ -569,6 +589,196 @@ test('lottery commands enforce confirmation, DM + private thread fallback, draw/
     update: async (p) => confirmEndUpdates.push(p),
   });
   assert.match(confirmEndUpdates[0].embeds[0].toJSON().title, /Lottery Ended/i);
+
+  db.close();
+});
+
+test('reminder and draw stay blocked until vc set, and new lottery start clears prior VC', async () => {
+  const db = openDatabase(':memory:');
+  const lotteryStore = createLotteryStore(db);
+  const vcStore = createVcStore(db);
+  const pendingConfirms = new Map();
+  const dmsByUser = new Map();
+  const GOD_USER_2 = '1353329176920330310';
+  const EVENT_MOD_2 = '444444444444444445';
+  const logger = createLogger({ level: 'error', write: () => {} });
+
+  const fakeClient = {
+    users: {
+      async fetch(uid) {
+        return {
+          id: uid,
+          async send(payload) {
+            const list = dmsByUser.get(uid) ?? [];
+            list.push(payload);
+            dmsByUser.set(uid, list);
+            return { id: `dm-${list.length}` };
+          },
+        };
+      },
+    },
+  };
+
+  const commands = [
+    ...createLotteryCommands({ lotteryStore, pendingConfirms, logger }),
+    createVcCommand(vcStore, lotteryStore),
+  ];
+  const registry = createCommandRegistry(commands);
+  const dispatch = createDispatcher({ prefix: ',', godIds: new Set([GOD_USER, GOD_USER_2]), registry, logger });
+  const handleConfirm = createLotteryConfirmHandler({
+    lotteryStore,
+    pendingConfirms,
+    godIds: new Set([GOD_USER, GOD_USER_2]),
+    client: fakeClient,
+    logger,
+    delayFn: async () => {},
+  });
+
+  const lotChannel = { id: LOT_CHANNEL, guildId: GUILD_1 };
+  const memberMap = new Map([
+    [
+      USER_1,
+      {
+        id: USER_1,
+        user: { id: USER_1, bot: false },
+        displayAvatarURL: () => `https://cdn.discordapp.com/avatars/${USER_1}/a1.png`,
+        voice: { channelId: VC_CHANNEL_2 },
+      },
+    ],
+    [
+      USER_2,
+      {
+        id: USER_2,
+        user: { id: USER_2, bot: false },
+        displayAvatarURL: () => `https://cdn.discordapp.com/avatars/${USER_2}/a2.png`,
+        voice: { channelId: VC_CHANNEL_2 },
+      },
+    ],
+  ]);
+
+  const fakeGuild = {
+    id: GUILD_1,
+    name: 'Musafir Server',
+    channels: {
+      cache: new Map([
+        [LOT_CHANNEL, { ...lotChannel, isVoiceBased: () => false, type: ChannelType.GuildText }],
+        [VC_CHANNEL, { id: VC_CHANNEL, guildId: GUILD_1, type: ChannelType.GuildVoice, isVoiceBased: () => true }],
+        [VC_CHANNEL_2, { id: VC_CHANNEL_2, guildId: GUILD_1, type: ChannelType.GuildStageVoice, isVoiceBased: () => true }],
+      ]),
+      async fetch(cid) {
+        return this.cache.get(cid) ?? null;
+      },
+    },
+    members: {
+      cache: memberMap,
+      async fetch(uid) {
+        return memberMap.get(uid) ?? null;
+      },
+    },
+    voiceStates: {
+      cache: new Map([
+        [USER_1, { id: USER_1, channelId: VC_CHANNEL_2 }],
+        [USER_2, { id: USER_2, channelId: VC_CHANNEL_2 }],
+      ]),
+    },
+  };
+
+  async function sendCmd(id, content, actorId = EVENT_MOD, isMod = true) {
+    const replies = [];
+    await dispatch({
+      id,
+      content,
+      guildId: GUILD_1,
+      guild: fakeGuild,
+      channel: lotChannel,
+      author: {
+        id: actorId,
+        bot: false,
+        username: `u-${actorId}`,
+        async send(payload) {
+          const list = dmsByUser.get(actorId) ?? [];
+          list.push(payload);
+          dmsByUser.set(actorId, list);
+          return { id: `dm-${list.length}` };
+        },
+      },
+      member: { id: actorId, permissions: makePermSet(isMod ? [PermissionFlagsBits.ManageEvents] : []) },
+      webhookId: null,
+      system: false,
+      async react() {},
+      reply: async (p) => replies.push(p),
+    });
+    return replies[0];
+  }
+
+  async function confirmYes(promptReply, actorId = EVENT_MOD, isMod = true) {
+    const yesId = promptReply.components[0].toJSON().components[0].custom_id;
+    const updates = [];
+    await handleConfirm({
+      isButton: () => true,
+      customId: yesId,
+      guildId: GUILD_1,
+      user: { id: actorId },
+      member: { id: actorId, permissions: makePermSet(isMod ? [PermissionFlagsBits.ManageEvents] : []) },
+      guild: fakeGuild,
+      update: async (p) => updates.push(p),
+    });
+    return updates[0];
+  }
+
+  // vc set before any lottery starts -> rejected cleanly
+  const preStartVc = await sendCmd('x0', `,vc set <#${VC_CHANNEL}>`);
+  assert.equal(preStartVc.embeds[0].toJSON().color, COLORS.ROSE_ERROR);
+  assert.match(preStartVc.embeds[0].toJSON().title, /No Lottery Found/i);
+
+  // Start Lottery #1 & claim
+  const s1 = await sendCmd('x1', ',start');
+  await confirmYes(s1);
+  await sendCmd('x2', ',claim', USER_1, false);
+
+  // Reminder BEFORE vc set -> blocked! (0 reminder DMs)
+  const preVcReminder = await sendCmd('x3', ',reminder');
+  assert.equal(preVcReminder.embeds[0].toJSON().color, COLORS.ROSE_ERROR);
+  assert.match(preVcReminder.embeds[0].toJSON().title, /Channel Not Set/i);
+  assert.equal((dmsByUser.get(USER_1) ?? []).length, 1); // Only claim ticket DM
+
+  // Set VC #1 -> reminder works!
+  const set1 = await sendCmd('x4', `vc set <#${VC_CHANNEL}>`, GOD_USER, false);
+  assert.equal(set1.embeds[0].toJSON().color, COLORS.ROSE_PURPLE);
+  const remPrompt1 = await sendCmd('x5', ',reminder', GOD_USER, false);
+  const remDone1 = await confirmYes(remPrompt1, GOD_USER, false);
+  assert.match(remDone1.embeds[0].toJSON().title, /Lottery Reminder Sent/i);
+  assert.equal((dmsByUser.get(USER_1) ?? []).length, 2);
+
+  // End Lottery #1 and start Lottery #2
+  const e1 = await sendCmd('x6', 'end', GOD_USER, false);
+  await confirmYes(e1, GOD_USER, false);
+  const s2 = await sendCmd('x7', 'start', GOD_USER, false);
+  await confirmYes(s2, GOD_USER, false);
+  await sendCmd('x8', ',claim', USER_2, false);
+
+  // Lottery #2 MUST block reminder & draw until a fresh vc set runs!
+  const lot2PreVcReminder = await sendCmd('x9', 'reminder', GOD_USER_2, false);
+  assert.equal(lot2PreVcReminder.embeds[0].toJSON().color, COLORS.ROSE_ERROR);
+  assert.match(lot2PreVcReminder.embeds[0].toJSON().title, /Channel Not Set/i);
+
+  const lot2PreVcDraw = await sendCmd('x10', 'draw 1', GOD_USER_2, false);
+  assert.equal(lot2PreVcDraw.embeds[0].toJSON().color, COLORS.ROSE_ERROR);
+  assert.match(lot2PreVcDraw.embeds[0].toJSON().title, /Channel Not Set/i);
+
+  // Set NEW VC #2 -> now both reminder and draw work against VC #2
+  const set2 = await sendCmd('x11', `vc set <#${VC_CHANNEL_2}>`, GOD_USER_2, false);
+  assert.equal(set2.embeds[0].toJSON().color, COLORS.ROSE_PURPLE);
+  const remPrompt2 = await sendCmd('x12', ',reminder', EVENT_MOD_2, true);
+  const remDone2 = await confirmYes(remPrompt2, EVENT_MOD_2, true);
+  assert.match(remDone2.embeds[0].toJSON().title, /Lottery Reminder Sent/i);
+  const lastDm = dmsByUser.get(USER_2).at(-1);
+  assert.ok(lastDm.content.includes(`<#${VC_CHANNEL_2}>`));
+
+  const draw2 = await sendCmd('x13', ',draw 1', EVENT_MOD, true);
+  const draw2Embed = draw2.embeds[0].toJSON();
+  assert.equal(draw2Embed.color, COLORS.ROSE_PURPLE);
+  assert.ok(draw2Embed.description.includes(`<@${USER_2}> is in <#${VC_CHANNEL_2}>`));
 
   db.close();
 });

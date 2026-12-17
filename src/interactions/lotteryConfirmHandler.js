@@ -118,7 +118,7 @@ export function createLotteryConfirmHandler({
 
       const startedEmbed = createUiEmbed({
         title: '🎟️ Lottery Started',
-        subtitle: `Ticket claims are now open! Members can use \`${pending.prefix}claim\` to receive their ticket.`,
+        subtitle: `Ticket claims are now open! Members can use \`${pending.prefix}claim\` to receive their ticket.\nSet a new VC/Stage channel with \`${pending.prefix}vc set <#voice-or-stage>\` before running \`${pending.prefix}reminder\` or \`${pending.prefix}draw\`.`,
         footerLeft: 'Claims open',
         footerRight: BOT_BRAND,
         color: COLORS.ROSE_PURPLE,
@@ -129,7 +129,17 @@ export function createLotteryConfirmHandler({
 
     if (pending.action === 'reminder') {
       const recipientData = lotteryStore.listTicketRecipients(pending.guildId);
-      if (!recipientData.lottery || recipientData.userIds.length === 0) {
+      if (!recipientData.lottery || !recipientData.requiredVcChannelId) {
+        const noVcEmbed = createUiEmbed({
+          title: 'Voice / Stage Channel Not Set',
+          subtitle: `Reminders cannot start until a channel is set. Run \`${pending.prefix}vc set <#voice-or-stage>\` first.`,
+          footerRight: BOT_BRAND,
+          color: COLORS.ROSE_ERROR,
+        });
+        await interaction.update({ embeds: [noVcEmbed], components: [] });
+        return;
+      }
+      if (recipientData.userIds.length === 0) {
         const emptyEmbed = createUiEmbed({
           title: 'No Ticket Holders',
           subtitle: 'No ticket holders are registered for reminders.',
