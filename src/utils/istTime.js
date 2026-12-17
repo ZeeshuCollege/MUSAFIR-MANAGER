@@ -72,6 +72,41 @@ export function formatIstDateTime(timestampMs = Date.now()) {
 }
 
 /**
+ * Formats an epoch timestamp as 'DD Mon YYYY' in IST.
+ * @param {number} [timestampMs]
+ * @returns {string}
+ */
+export function formatIstDateShort(timestampMs = Date.now()) {
+  const d = toIstShiftedDate(timestampMs);
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const mon = MONTHS[d.getUTCMonth()] ?? 'Jan';
+  return `${dd} ${mon} ${d.getUTCFullYear()}`;
+}
+
+/**
+ * Formats an epoch timestamp as 'DD MON YYYY' in IST.
+ * @param {number} [timestampMs]
+ * @returns {string}
+ */
+export function formatIstDateUpper(timestampMs = Date.now()) {
+  return formatIstDateShort(timestampMs).toUpperCase();
+}
+
+/**
+ * Formats current time as 'HH:MM AM/PM IST'.
+ * @param {number} [timestampMs]
+ * @returns {string}
+ */
+export function formatIstTime12h(timestampMs = Date.now()) {
+  const d = toIstShiftedDate(timestampMs);
+  const h24 = d.getUTCHours();
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = String(h24 % 12 === 0 ? 12 : h24 % 12).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${h12}:${mm} ${period} IST`;
+}
+
+/**
  * Computes milliseconds remaining until next 00:00:00 IST.
  * @param {number} [timestampMs]
  * @returns {number}

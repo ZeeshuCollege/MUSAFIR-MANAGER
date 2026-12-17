@@ -119,7 +119,7 @@ test('strangerz-raffle-v1 renders cleanly at 2172x724, cleans placeholders seaml
   }
 });
 
-test('strangerz-raffle-v1 integrates with lottery start/claim/event metadata, blocks missing event fields, and is opt-in only', async () => {
+test('strangerz-raffle-v1 is default lottery ticket on bare ,start and accepts ,bp event overrides', async () => {
   const blueprintRegistry = createBlueprintRegistry({ blueprintsRoot: DEFAULT_BLUEPRINTS_ROOT });
   const db = openDatabase(':memory:');
   try {
@@ -182,7 +182,7 @@ test('strangerz-raffle-v1 integrates with lottery start/claim/event metadata, bl
       return replies[0];
     }
 
-    // Default start without blueprint does NOT auto-select strangerz-raffle-v1
+    // Default bare ,start MUST automatically select strangerz-raffle-v1 and allow immediate ,claim
     const defaultStart = await runMsg('s0', ',start', GOD_USER, false);
     const yes0 = defaultStart.components[0].toJSON().components[0].custom_id;
     await handleConfirm({
@@ -193,10 +193,22 @@ test('strangerz-raffle-v1 integrates with lottery start/claim/event metadata, bl
       member: { id: GOD_USER, permissions: makePermSet([]) },
       update: async () => {},
     });
-    assert.equal(lotteryStore.getActiveLottery(GUILD_1).blueprintId, null);
+    const activeDefault = lotteryStore.getActiveLottery(GUILD_1);
+    assert.equal(activeDefault.blueprintId, 'strangerz-raffle-v1');
+    assert.ok(activeDefault.eventMeta?.title);
+    assert.ok(activeDefault.eventMeta?.hostName);
+    assert.ok(activeDefault.eventMeta?.displayDate);
+    assert.ok(activeDefault.eventMeta?.displayTime);
+
+    await runMsg('s0_claim', ',claim', USER_1, false);
+    const dm1 = dmsByUser.get(USER_1)[0];
+    assert.match(dm1.content, /Ticket ID: #1/);
+    const meta1 = await sharp(dm1.files[0].attachment).metadata();
+    assert.equal(meta1.width, 2172);
+    assert.equal(meta1.height, 724);
     lotteryStore.endLottery({ guildId: GUILD_1 });
 
-    // Start new lottery explicitly with strangerz-raffle-v1
+    // Start new lottery explicitly with strangerz-raffle-v1 + custom ,bp event overrides
     const bpStart = await runMsg('s1', ',start strangerz-raffle-v1');
     const yes1 = bpStart.components[0].toJSON().components[0].custom_id;
     await handleConfirm({
@@ -209,12 +221,7 @@ test('strangerz-raffle-v1 integrates with lottery start/claim/event metadata, bl
     });
     assert.equal(lotteryStore.getActiveLottery(GUILD_1).blueprintId, 'strangerz-raffle-v1');
 
-    // Claim BEFORE configuring required event fields (title/date/time/host) MUST fail closed & roll back
-    const missingMetaClaim = await runMsg('s2', ',claim', USER_1, false);
-    assert.equal(missingMetaClaim.embeds[0].toJSON().color, COLORS.ROSE_ERROR);
-    assert.equal(lotteryStore.getActiveLottery(GUILD_1).ticketCount, 0);
-
-    // Configure event metadata using ,blueprint event <title> | <date> | <time> | <host>
+    // Configure custom event metadata using ,blueprint event <title> | <date> | <time> | <host>
     const setEventRes = await runMsg(
       's3',
       ',blueprint event STRANGERZ RAFFLE | DEC 25, 2026 | 09:00 PM IST | RASHIKA',
@@ -223,7 +230,7 @@ test('strangerz-raffle-v1 integrates with lottery start/claim/event metadata, bl
     );
     assert.equal(setEventRes.embeds[0].toJSON().color, COLORS.ROSE_PURPLE);
 
-    // Distinct second user claims after >3s cooldown (or different user USER_1 after 3s -> use member '777777777777777777')
+    // Distinct second user claims using custom event metadata
     const USER_B = '777777777777777777';
     await runMsg('s4', ',claim', USER_B, false);
     const dmB = dmsByUser.get(USER_B)[0];

@@ -1,14 +1,15 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import sharp from 'sharp';
-import { formatIstDateTime } from '../utils/istTime.js';
+import { formatIstDateShort, formatIstDateTime, formatIstDateUpper } from '../utils/istTime.js';
 import { sanitizeSecretText } from '../utils/logger.js';
 import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
 
 const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 25_000_000;
 const AVATAR_TIMEOUT_MS = 5000;
-const IST_OFFSET_MS = 330 * 60 * 1000;
-const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MAX_CLEAN_CACHE = 8;
+const cleanedBgCache = new Map();
 
 function escapeXml(text) {
   return String(text ?? '')
@@ -24,17 +25,9 @@ function stripControlChars(text) {
 }
 
 function formatClaimDateForPlacement(claimedAtMs, dateFormat) {
-  if (dateFormat === 'ist_datetime') {
-    return formatIstDateTime(claimedAtMs);
-  }
-  const shifted = new Date(Number(claimedAtMs) + IST_OFFSET_MS);
-  const dd = String(shifted.getUTCDate()).padStart(2, '0');
-  const mon = SHORT_MONTHS[shifted.getUTCMonth()];
-  const yyyy = shifted.getUTCFullYear();
-  if (dateFormat === 'ist_date_upper') {
-    return `${dd} ${mon.toUpperCase()} ${yyyy}`;
-  }
-  return `${dd} ${mon} ${yyyy}`;
+  if (dateFormat === 'ist_datetime') return formatIstDateTime(claimedAtMs);
+  if (dateFormat === 'ist_date_upper') return formatIstDateUpper(claimedAtMs);
+  return formatIstDateShort(claimedAtMs);
 }
 
 function formatPlacementValue(rawText, placement) {
@@ -605,14 +598,24 @@ export async function renderTicketFromBlueprint({
 
   let placementOverrides = new Map();
   if (blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup') {
-    const cleanRes = await cleanPlaceholderGlyphsInMemory(
-      bgBuffer,
-      imgWidth,
-      imgHeight,
-      blueprint.dynamicElements
-    );
-    bgBuffer = cleanRes.cleanedBuffer;
-    placementOverrides = cleanRes.placementOverrides;
+    const bgHash = crypto.createHash('sha256').update(bgBuffer).digest('hex');
+    const cacheKey = `${blueprint.id}:${bgHash}`;
+    let cached = cleanedBgCache.get(cacheKey);
+    if (!cached) {
+      cached = await cleanPlaceholderGlyphsInMemory(
+        bgBuffer,
+        imgWidth,
+        imgHeight,
+        blueprint.dynamicElements
+      );
+      if (cleanedBgCache.size >= MAX_CLEAN_CACHE) {
+        const oldestKey = cleanedBgCache.keys().next().value;
+        cleanedBgCache.delete(oldestKey);
+      }
+      cleanedBgCache.set(cacheKey, cached);
+    }
+    bgBuffer = cached.cleanedBuffer;
+    placementOverrides = cached.placementOverrides;
   }
 
   const avatarBuffer = await fetchSafeAvatarBuffer(user?.avatarURL, fetchImpl);

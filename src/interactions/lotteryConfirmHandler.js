@@ -96,6 +96,7 @@ export function createLotteryConfirmHandler({
         channelId: pending.channelId,
         hostId: pending.actorId,
         blueprintId: pending.blueprintId ?? null,
+        eventMeta: pending.eventMeta ?? null,
       });
 
       if (!res.ok) {

@@ -15,8 +15,11 @@ import {
   buildRenderedTicketDelivery,
   extractTicketUserProfile,
 } from '../services/ticketDelivery.js';
+import { formatIstDateUpper, formatIstTime12h } from '../utils/istTime.js';
 import { sanitizeSecretText } from '../utils/logger.js';
 import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
+
+export const DEFAULT_LOTTERY_BLUEPRINT_ID = 'strangerz-raffle-v1';
 
 const POSITION_RE = /^\d{1,3}$/;
 const CONFIRM_TTL_MS = 60_000;
@@ -104,24 +107,42 @@ export function createLotteryCommands({
           return;
         }
 
+        const nowMs = nowFn();
         let blueprintId = null;
-        if (isStart && args[0]) {
-          const requestedId = String(args[0]).trim();
-          const val = await blueprintRegistry.validateBlueprint(requestedId);
-          if (!val.ok) {
-            await message.reply(
-              buildErrorEmbed(
-                `Blueprint Invalid: ${requestedId.slice(0, 64)}`,
-                val.errors.slice(0, 6).map((e) => `• ${e}`).join('\n'),
-                prefix
-              )
-            );
-            return;
+        if (isStart) {
+          if (args[0]) {
+            const requestedId = String(args[0]).trim();
+            const val = await blueprintRegistry.validateBlueprint(requestedId);
+            if (!val.ok) {
+              await message.reply(
+                buildErrorEmbed(
+                  `Blueprint Invalid: ${requestedId.slice(0, 64)}`,
+                  val.errors.slice(0, 6).map((e) => `• ${e}`).join('\n'),
+                  prefix
+                )
+              );
+              return;
+            }
+            blueprintId = val.blueprint.id;
+          } else {
+            const defaultVal = await blueprintRegistry.validateBlueprint(DEFAULT_LOTTERY_BLUEPRINT_ID);
+            if (defaultVal.ok) {
+              blueprintId = defaultVal.blueprint.id;
+            }
           }
-          blueprintId = val.blueprint.id;
         }
 
-        const nowMs = nowFn();
+        const eventMeta = isStart
+          ? {
+              title: sanitizeSecretText(message.guild?.name ?? 'MUSAFIR RAFFLE').toUpperCase().slice(0, 80),
+              displayDate: formatIstDateUpper(nowMs),
+              displayTime: formatIstTime12h(nowMs),
+              hostName: sanitizeSecretText(
+                message.member?.displayName ?? message.author?.globalName ?? message.author?.username ?? 'HOST'
+              ).slice(0, 48),
+            }
+          : null;
+
         prunePendingConfirms(pendingConfirms, nowMs);
         const confirmId = crypto.randomUUID();
         pendingConfirms.set(confirmId, {
@@ -130,6 +151,7 @@ export function createLotteryCommands({
           channelId: message.channel?.id ?? message.channelId,
           actorId: message.author.id,
           blueprintId,
+          eventMeta,
           prefix,
           expiresAtMs: nowMs + CONFIRM_TTL_MS,
         });

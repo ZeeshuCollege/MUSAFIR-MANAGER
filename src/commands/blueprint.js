@@ -1,7 +1,7 @@
 import { PermissionFlagsBits, AttachmentBuilder, escapeMarkdown } from 'discord.js';
 import { BOT_BRAND, COLORS } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
-import { formatIstDateTime } from '../utils/istTime.js';
+import { formatIstDateTime, formatIstDateUpper, formatIstTime12h } from '../utils/istTime.js';
 import { sanitizeSecretText } from '../utils/logger.js';
 import { renderTicketFromBlueprint } from '../services/ticketRenderer.js';
 import {
@@ -245,16 +245,19 @@ export function createBlueprintCommand({
           fallbackHostName: sampleProfile.username,
         });
         if (!previewCtx['event.title']) {
-          previewCtx.title = 'STRANGERZ RAFFLE';
-          previewCtx['event.title'] = 'STRANGERZ RAFFLE';
+          const fallbackTitle = sanitizeSecretText(message.guild?.name ?? 'STRANGERZ RAFFLE').toUpperCase().slice(0, 80);
+          previewCtx.title = fallbackTitle;
+          previewCtx['event.title'] = fallbackTitle;
         }
         if (!previewCtx['event.displayDate']) {
-          previewCtx.displayDate = 'DEC 25, 2026';
-          previewCtx['event.displayDate'] = 'DEC 25, 2026';
+          const d = formatIstDateUpper(claimedAtMs);
+          previewCtx.displayDate = d;
+          previewCtx['event.displayDate'] = d;
         }
         if (!previewCtx['event.displayTime']) {
-          previewCtx.displayTime = '09:00 PM IST';
-          previewCtx['event.displayTime'] = '09:00 PM IST';
+          const t = formatIstTime12h(claimedAtMs);
+          previewCtx.displayTime = t;
+          previewCtx['event.displayTime'] = t;
         }
         const rendered = await renderTicketFromBlueprint({
           blueprint: res.blueprint,
