@@ -7,12 +7,12 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 export const DEFAULT_BLUEPRINTS_ROOT = path.join(PROJECT_ROOT, 'assets', 'ticket-blueprints');
 
 export const BLUEPRINT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const ELEMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const SAFE_BASENAME_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const ALLOWED_IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/;
 const FONT_FAMILY_RE = /^[A-Za-z0-9 _,-]{1,64}$/;
 const FONT_WEIGHT_RE = /^(?:normal|bold|[1-9]00)$/;
-const FIELD_KEY_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const VALID_ALIGNS = new Set(['left', 'center', 'right']);
 const VALID_BASELINES = new Set(['top', 'middle', 'bottom']);
 const VALID_DATE_FORMATS = new Set(['ist_datetime', 'ist_date_upper', 'ist_date_short']);
@@ -32,12 +32,33 @@ const VALID_CROP_POSITIONS = new Set([
   'attention',
   'entropy',
 ]);
+export const VALID_CLASSIFICATIONS = new Set([
+  'BAKED',
+  'EVENT_DYNAMIC',
+  'USER_DYNAMIC',
+  'MANUAL_DYNAMIC',
+]);
+export const USER_DYNAMIC_SOURCES = new Set([
+  'username',
+  'displayName',
+  'userId',
+  'ticketNumber',
+  'claimDate',
+]);
+export const EVENT_DYNAMIC_SOURCES = new Set([
+  'eventId',
+  'lotteryId',
+  'guildName',
+  'vcChannel',
+  'hostName',
+  'blueprintId',
+]);
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_JSON_BYTES = 64 * 1024;
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 25_000_000;
-const MAX_PLACEMENTS_PER_FIELD = 10;
-const MAX_ADDITIONAL_FIELDS = 20;
+const MAX_TEXT_ELEMENTS = 40;
+const MAX_PLACEMENTS_PER_ELEMENT = 10;
 
 function hasForbiddenKeys(value, depth = 0) {
   if (depth > 8 || value === null || typeof value !== 'object') return false;
@@ -53,28 +74,6 @@ function hasForbiddenKeys(value, depth = 0) {
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function normalizePlacementArray(raw, fieldLabel, errors, maxCount = MAX_PLACEMENTS_PER_FIELD) {
-  if (raw === undefined || raw === null) {
-    errors.push(`Missing required field "${fieldLabel}".`);
-    return [];
-  }
-  const list = Array.isArray(raw) ? raw : [raw];
-  if (list.length === 0) {
-    errors.push(`Field "${fieldLabel}" must have at least 1 placement.`);
-    return [];
-  }
-  if (list.length > maxCount) {
-    errors.push(`Field "${fieldLabel}" exceeds maximum ${maxCount} placements.`);
-    return [];
-  }
-  for (let i = 0; i < list.length; i++) {
-    if (!isPlainObject(list[i])) {
-      errors.push(`Placement "${fieldLabel}[${i}]" must be an object.`);
-    }
-  }
-  return list;
 }
 
 function checkPct(value, label, errors, { min = 0, max = 100, exclusiveMin = false } = {}) {
@@ -93,115 +92,154 @@ function checkPct(value, label, errors, { min = 0, max = 100, exclusiveMin = fal
   return value;
 }
 
-function validateTextPlacement(raw, label, errors) {
+function extractBox(raw, label, errors) {
+  const src = isPlainObject(raw?.box) ? raw.box : raw;
+  const x = checkPct(src?.x, `${label}.x`, errors);
+  const y = checkPct(src?.y, `${label}.y`, errors);
+  const width = checkPct(src?.width, `${label}.width`, errors, { min: 0, max: 100, exclusiveMin: true });
+  const height = checkPct(src?.height, `${label}.height`, errors, { min: 0, max: 100, exclusiveMin: true });
+
+  if (x !== null && width !== null && x + width > 100.01) {
+    errors.push(`"${label}" x + width (${x + width}%) exceeds 100% image boundary.`);
+  }
+  if (y !== null && height !== null && y + height > 100.01) {
+    errors.push(`"${label}" y + height (${y + height}%) exceeds 100% image boundary.`);
+  }
+  return { x, y, width, height };
+}
+
+function boxesOverlap(a, b, eps = 0.01) {
+  if (
+    a.x === null ||
+    a.y === null ||
+    a.width === null ||
+    a.height === null ||
+    b.x === null ||
+    b.y === null ||
+    b.width === null ||
+    b.height === null
+  ) {
+    return false;
+  }
+  return (
+    a.x < b.x + b.width - eps &&
+    a.x + a.width > b.x + eps &&
+    a.y < b.y + b.height - eps &&
+    a.y + a.height > b.y + eps
+  );
+}
+
+function validateDynamicPlacement(raw, defaults, label, errors) {
   if (!isPlainObject(raw)) {
     errors.push(`"${label}" must be a placement object.`);
     return null;
   }
 
-  const x = checkPct(raw.x, `${label}.x`, errors);
-  const y = checkPct(raw.y, `${label}.y`, errors);
+  const merged = { ...defaults, ...raw };
+  const box = extractBox(merged, label, errors);
 
-  const fontFamily = typeof raw.fontFamily === 'string' ? raw.fontFamily.trim() : '';
+  const fontFamily = typeof merged.fontFamily === 'string' ? merged.fontFamily.trim() : '';
   if (!FONT_FAMILY_RE.test(fontFamily)) {
     errors.push(`"${label}.fontFamily" must match allowed font name characters.`);
   }
 
-  const hasPct = raw.fontSizePct !== undefined;
-  const hasPx = raw.fontSize !== undefined;
+  const hasPct = merged.fontSizePct !== undefined;
+  const hasPx = merged.fontSize !== undefined;
   if (!hasPct && !hasPx) {
     errors.push(`"${label}" must specify "fontSizePct" (preferred) or "fontSize".`);
   }
+
   let fontSizePct = null;
   let fontSizePx = null;
   if (hasPct) {
-    if (typeof raw.fontSizePct !== 'number' || !Number.isFinite(raw.fontSizePct) || raw.fontSizePct < 0.5 || raw.fontSizePct > 40) {
+    if (
+      typeof merged.fontSizePct !== 'number' ||
+      !Number.isFinite(merged.fontSizePct) ||
+      merged.fontSizePct < 0.5 ||
+      merged.fontSizePct > 40
+    ) {
       errors.push(`"${label}.fontSizePct" must be between 0.5 and 40.`);
     } else {
-      fontSizePct = raw.fontSizePct;
+      fontSizePct = merged.fontSizePct;
     }
   }
   if (hasPx) {
-    if (typeof raw.fontSize !== 'number' || !Number.isFinite(raw.fontSize) || raw.fontSize < 6 || raw.fontSize > 400) {
+    if (
+      typeof merged.fontSize !== 'number' ||
+      !Number.isFinite(merged.fontSize) ||
+      merged.fontSize < 6 ||
+      merged.fontSize > 400
+    ) {
       errors.push(`"${label}.fontSize" must be between 6 and 400 px.`);
     } else {
-      fontSizePx = raw.fontSize;
+      fontSizePx = merged.fontSize;
     }
   }
 
-  const color = typeof raw.color === 'string' ? raw.color.trim() : '';
+  const color = typeof merged.color === 'string' ? merged.color.trim() : '';
   if (!HEX_COLOR_RE.test(color)) {
     errors.push(`"${label}.color" must be a hex color (#RRGGBB or #RRGGBBAA).`);
   }
 
-  const align = typeof raw.align === 'string' ? raw.align.trim().toLowerCase() : '';
+  const align = typeof merged.align === 'string' ? merged.align.trim().toLowerCase() : '';
   if (!VALID_ALIGNS.has(align)) {
     errors.push(`"${label}.align" must be one of: left, center, right.`);
   }
 
-  const baseline = raw.baseline !== undefined ? String(raw.baseline).trim().toLowerCase() : 'middle';
+  const baseline = merged.baseline !== undefined ? String(merged.baseline).trim().toLowerCase() : 'middle';
   if (!VALID_BASELINES.has(baseline)) {
     errors.push(`"${label}.baseline" must be one of: top, middle, bottom.`);
   }
 
-  const fontWeight = raw.fontWeight !== undefined ? String(raw.fontWeight).trim().toLowerCase() : 'bold';
+  const fontWeight = merged.fontWeight !== undefined ? String(merged.fontWeight).trim().toLowerCase() : '';
   if (!FONT_WEIGHT_RE.test(fontWeight)) {
     errors.push(`"${label}.fontWeight" must be normal, bold, or 100..900.`);
   }
 
   let letterSpacing = 0;
-  if (raw.letterSpacing !== undefined) {
-    if (typeof raw.letterSpacing !== 'number' || !Number.isFinite(raw.letterSpacing) || raw.letterSpacing < -10 || raw.letterSpacing > 50) {
+  if (merged.letterSpacing !== undefined) {
+    if (
+      typeof merged.letterSpacing !== 'number' ||
+      !Number.isFinite(merged.letterSpacing) ||
+      merged.letterSpacing < -10 ||
+      merged.letterSpacing > 50
+    ) {
       errors.push(`"${label}.letterSpacing" must be between -10 and 50.`);
     } else {
-      letterSpacing = raw.letterSpacing;
+      letterSpacing = merged.letterSpacing;
     }
   }
 
   let rotateDeg = 0;
-  if (raw.rotateDeg !== undefined) {
-    if (typeof raw.rotateDeg !== 'number' || !Number.isFinite(raw.rotateDeg) || raw.rotateDeg < -45 || raw.rotateDeg > 45) {
+  if (merged.rotateDeg !== undefined) {
+    if (
+      typeof merged.rotateDeg !== 'number' ||
+      !Number.isFinite(merged.rotateDeg) ||
+      merged.rotateDeg < -45 ||
+      merged.rotateDeg > 45
+    ) {
       errors.push(`"${label}.rotateDeg" must be between -45 and 45 degrees.`);
     } else {
-      rotateDeg = raw.rotateDeg;
-    }
-  }
-
-  let maxWidthPct = null;
-  if (raw.maxWidthPct !== undefined) {
-    maxWidthPct = checkPct(raw.maxWidthPct, `${label}.maxWidthPct`, errors, { min: 0, max: 100, exclusiveMin: true });
-    if (x !== null && maxWidthPct !== null && VALID_ALIGNS.has(align)) {
-      if (align === 'left' && x + maxWidthPct > 100.01) {
-        errors.push(`"${label}" left-aligned box exceeds 100% right boundary.`);
-      } else if (align === 'center' && (x - maxWidthPct / 2 < -0.01 || x + maxWidthPct / 2 > 100.01)) {
-        errors.push(`"${label}" center-aligned box exceeds 0..100% horizontal boundaries.`);
-      } else if (align === 'right' && x - maxWidthPct < -0.01) {
-        errors.push(`"${label}" right-aligned box exceeds 0% left boundary.`);
-      }
+      rotateDeg = merged.rotateDeg;
     }
   }
 
   let padLength = 0;
-  if (raw.padLength !== undefined) {
-    if (!Number.isInteger(raw.padLength) || raw.padLength < 0 || raw.padLength > 10) {
+  if (merged.padLength !== undefined) {
+    if (!Number.isInteger(merged.padLength) || merged.padLength < 0 || merged.padLength > 10) {
       errors.push(`"${label}.padLength" must be an integer between 0 and 10.`);
     } else {
-      padLength = raw.padLength;
+      padLength = merged.padLength;
     }
   }
 
-  const dateFormat = raw.dateFormat !== undefined ? String(raw.dateFormat).trim() : 'ist_datetime';
+  const dateFormat = merged.dateFormat !== undefined ? String(merged.dateFormat).trim() : 'ist_datetime';
   if (!VALID_DATE_FORMATS.has(dateFormat)) {
     errors.push(`"${label}.dateFormat" must be ist_datetime, ist_date_upper, or ist_date_short.`);
   }
 
-  const prefix = raw.prefix !== undefined ? String(raw.prefix).slice(0, 24) : '';
-  const suffix = raw.suffix !== undefined ? String(raw.suffix).slice(0, 24) : '';
-  const uppercase = Boolean(raw.uppercase);
-
   return {
-    x,
-    y,
+    ...box,
     fontFamily,
     fontSizePct,
     fontSizePx,
@@ -210,12 +248,11 @@ function validateTextPlacement(raw, label, errors) {
     color,
     align,
     baseline,
-    maxWidthPct,
     rotateDeg,
-    prefix,
-    suffix,
+    prefix: merged.prefix !== undefined ? String(merged.prefix).slice(0, 24) : '',
+    suffix: merged.suffix !== undefined ? String(merged.suffix).slice(0, 24) : '',
     padLength,
-    uppercase,
+    uppercase: Boolean(merged.uppercase),
     dateFormat,
   };
 }
@@ -226,17 +263,7 @@ function validateAvatarPlacement(raw, label, errors) {
     return null;
   }
 
-  const x = checkPct(raw.x, `${label}.x`, errors);
-  const y = checkPct(raw.y, `${label}.y`, errors);
-  const width = checkPct(raw.width, `${label}.width`, errors, { min: 0, max: 100, exclusiveMin: true });
-  const height = checkPct(raw.height, `${label}.height`, errors, { min: 0, max: 100, exclusiveMin: true });
-
-  if (x !== null && width !== null && x + width > 100.01) {
-    errors.push(`"${label}" x + width (${x + width}%) exceeds 100% image boundary.`);
-  }
-  if (y !== null && height !== null && y + height > 100.01) {
-    errors.push(`"${label}" y + height (${y + height}%) exceeds 100% image boundary.`);
-  }
+  const box = extractBox(raw, label, errors);
 
   const shape = typeof raw.shape === 'string' ? raw.shape.trim().toLowerCase() : '';
   if (!VALID_AVATAR_SHAPES.has(shape)) {
@@ -245,7 +272,12 @@ function validateAvatarPlacement(raw, label, errors) {
 
   let borderRadiusPct = 15;
   if (raw.borderRadiusPct !== undefined) {
-    if (typeof raw.borderRadiusPct !== 'number' || !Number.isFinite(raw.borderRadiusPct) || raw.borderRadiusPct < 0 || raw.borderRadiusPct > 50) {
+    if (
+      typeof raw.borderRadiusPct !== 'number' ||
+      !Number.isFinite(raw.borderRadiusPct) ||
+      raw.borderRadiusPct < 0 ||
+      raw.borderRadiusPct > 50
+    ) {
       errors.push(`"${label}.borderRadiusPct" must be between 0 and 50.`);
     } else {
       borderRadiusPct = raw.borderRadiusPct;
@@ -267,10 +299,7 @@ function validateAvatarPlacement(raw, label, errors) {
   }
 
   return {
-    x,
-    y,
-    width,
-    height,
+    ...box,
     shape,
     borderRadiusPct,
     crop: {
@@ -295,8 +324,9 @@ function resolveContainedRealPath(rootRealPath, targetPath) {
 }
 
 /**
- * Discovers, security-checks, and schema-validates ticket blueprints under `blueprintsRoot`.
- * Never falls back silently to another blueprint on missing or invalid configurations.
+ * Discovers, security-checks, and validates per-image ticket blueprints including complete
+ * text inventory, BAKED/EVENT_DYNAMIC/USER_DYNAMIC/MANUAL_DYNAMIC classifications,
+ * non-overlapping bounding boxes, typography, and avatar geometry.
  */
 export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_ROOT } = {}) {
   const resolvedRoot = path.resolve(blueprintsRoot);
@@ -390,7 +420,7 @@ export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_RO
     let imageRealPath = null;
     let realWidth = null;
     let realHeight = null;
-    if (errors.length === 0 || (SAFE_BASENAME_RE.test(imageFilename) && ALLOWED_IMG_EXTS.has(ext))) {
+    if (SAFE_BASENAME_RE.test(imageFilename) && ALLOWED_IMG_EXTS.has(ext)) {
       imageRealPath = resolveContainedRealPath(dirRealPath, path.join(dirRealPath, imageFilename));
       if (!imageRealPath || !fs.statSync(imageRealPath).isFile()) {
         errors.push(`Missing background image file "${imageFilename}".`);
@@ -428,50 +458,151 @@ export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_RO
       }
     }
 
-    const avatarList = normalizePlacementArray(parsed.avatar, 'avatar', errors, 5);
-    const usernameList = normalizePlacementArray(parsed.username, 'username', errors);
-    const ticketNumberList = normalizePlacementArray(parsed.ticketNumber, 'ticketNumber', errors);
-    const claimDateList = normalizePlacementArray(parsed.claimDate, 'claimDate', errors);
-
-    const avatars = avatarList.map((raw, i) => validateAvatarPlacement(raw, `avatar[${i}]`, errors)).filter(Boolean);
-    const usernames = usernameList.map((raw, i) => validateTextPlacement(raw, `username[${i}]`, errors)).filter(Boolean);
-    const ticketNumbers = ticketNumberList
-      .map((raw, i) => validateTextPlacement(raw, `ticketNumber[${i}]`, errors))
-      .filter(Boolean);
-    const claimDates = claimDateList
-      .map((raw, i) => validateTextPlacement(raw, `claimDate[${i}]`, errors))
-      .filter(Boolean);
-
-    const additionalFields = [];
-    if (parsed.additionalFields !== undefined) {
-      const entries = Array.isArray(parsed.additionalFields)
-        ? parsed.additionalFields
-        : isPlainObject(parsed.additionalFields)
-          ? Object.entries(parsed.additionalFields).map(([key, val]) => ({ key, ...(isPlainObject(val) ? val : {}) }))
-          : null;
-
-      if (!entries) {
-        errors.push('"additionalFields" must be an array or object map.');
-      } else if (entries.length > MAX_ADDITIONAL_FIELDS) {
-        errors.push(`"additionalFields" exceeds maximum ${MAX_ADDITIONAL_FIELDS} fields.`);
+    // Validate avatar placement(s)
+    let avatars = [];
+    if (parsed.avatar === undefined || parsed.avatar === null) {
+      errors.push('Missing required field "avatar".');
+    } else {
+      const rawAvatars = Array.isArray(parsed.avatar) ? parsed.avatar : [parsed.avatar];
+      if (rawAvatars.length === 0 || rawAvatars.length > 5) {
+        errors.push('"avatar" must contain 1 to 5 placements.');
       } else {
-        for (let i = 0; i < entries.length; i++) {
-          const item = entries[i];
-          const key = typeof item?.key === 'string' ? item.key.trim() : '';
-          if (!FIELD_KEY_RE.test(key)) {
-            errors.push(`"additionalFields[${i}].key" must match [A-Za-z0-9_-]{1,32}.`);
-            continue;
-          }
-          const rawPlacements = item.placements ?? item;
-          const pList = normalizePlacementArray(rawPlacements, `additionalFields.${key}`, errors, 5);
-          const validatedPlacements = pList
-            .map((p, idx) => validateTextPlacement(p, `additionalFields.${key}[${idx}]`, errors))
-            .filter(Boolean);
-          additionalFields.push({
-            key,
-            defaultValue: item.defaultValue !== undefined ? String(item.defaultValue).slice(0, 128) : '',
-            placements: validatedPlacements,
+        avatars = rawAvatars.map((av, i) => validateAvatarPlacement(av, `avatar[${i}]`, errors)).filter(Boolean);
+      }
+    }
+
+    // Validate explicit classified textElements inventory
+    const rawElements = parsed.textElements;
+    const bakedElements = [];
+    const dynamicElements = [];
+    const seenElementIds = new Set();
+
+    if (!Array.isArray(rawElements) || rawElements.length === 0) {
+      errors.push('Missing required non-empty "textElements" inventory declaring every visible text element.');
+    } else if (rawElements.length > MAX_TEXT_ELEMENTS) {
+      errors.push(`"textElements" exceeds maximum ${MAX_TEXT_ELEMENTS} entries.`);
+    } else {
+      for (let i = 0; i < rawElements.length; i++) {
+        const rawEl = rawElements[i];
+        const ctx = `textElements[${i}]`;
+        if (!isPlainObject(rawEl)) {
+          errors.push(`"${ctx}" must be an object.`);
+          continue;
+        }
+
+        const elId = typeof rawEl.id === 'string' ? rawEl.id.trim() : '';
+        if (!ELEMENT_ID_RE.test(elId)) {
+          errors.push(`"${ctx}.id" must match [a-z0-9][a-z0-9_-]{0,63}.`);
+          continue;
+        }
+        if (seenElementIds.has(elId)) {
+          errors.push(`Duplicate text element id "${elId}".`);
+          continue;
+        }
+        seenElementIds.add(elId);
+
+        const label = typeof rawEl.label === 'string' ? rawEl.label.trim().slice(0, 160) : '';
+        if (!label) {
+          errors.push(`"${ctx}.label" must describe the text element.`);
+        }
+
+        const classification = typeof rawEl.classification === 'string' ? rawEl.classification.trim() : '';
+        if (!VALID_CLASSIFICATIONS.has(classification)) {
+          errors.push(
+            `"${ctx}.classification" ("${classification}") must be one of: BAKED, EVENT_DYNAMIC, USER_DYNAMIC, MANUAL_DYNAMIC.`
+          );
+          continue;
+        }
+
+        if (classification === 'BAKED') {
+          const box = extractBox(rawEl, `${ctx}(${elId})`, errors);
+          bakedElements.push({
+            id: elId,
+            label,
+            classification: 'BAKED',
+            box,
           });
+          continue;
+        }
+
+        // Dynamic classifications (EVENT_DYNAMIC, USER_DYNAMIC, MANUAL_DYNAMIC)
+        let source = null;
+        let manualText = null;
+        if (classification === 'USER_DYNAMIC') {
+          source = typeof rawEl.source === 'string' ? rawEl.source.trim() : '';
+          if (!USER_DYNAMIC_SOURCES.has(source)) {
+            errors.push(
+              `"${ctx}.source" for USER_DYNAMIC must be one of: ${[...USER_DYNAMIC_SOURCES].join(', ')}.`
+            );
+          }
+        } else if (classification === 'EVENT_DYNAMIC') {
+          source = typeof rawEl.source === 'string' ? rawEl.source.trim() : '';
+          if (!EVENT_DYNAMIC_SOURCES.has(source)) {
+            errors.push(
+              `"${ctx}.source" for EVENT_DYNAMIC must be one of: ${[...EVENT_DYNAMIC_SOURCES].join(', ')}.`
+            );
+          }
+        } else if (classification === 'MANUAL_DYNAMIC') {
+          const rawManual = rawEl.text ?? rawEl.value;
+          manualText = typeof rawManual === 'string' ? rawManual.trim() : '';
+          if (!manualText || manualText.length > 128) {
+            errors.push(`"${ctx}" (MANUAL_DYNAMIC) requires explicit admin-configured "text" (1..128 chars).`);
+          }
+        }
+
+        const placementDefaults = {
+          fontFamily: rawEl.fontFamily,
+          fontSizePct: rawEl.fontSizePct,
+          fontSize: rawEl.fontSize,
+          fontWeight: rawEl.fontWeight,
+          letterSpacing: rawEl.letterSpacing,
+          color: rawEl.color,
+          align: rawEl.align,
+          baseline: rawEl.baseline,
+          rotateDeg: rawEl.rotateDeg,
+          prefix: rawEl.prefix,
+          suffix: rawEl.suffix,
+          padLength: rawEl.padLength,
+          uppercase: rawEl.uppercase,
+          dateFormat: rawEl.dateFormat,
+        };
+
+        const rawPlacements = rawEl.placements !== undefined ? rawEl.placements : [rawEl];
+        if (!Array.isArray(rawPlacements) || rawPlacements.length === 0 || rawPlacements.length > MAX_PLACEMENTS_PER_ELEMENT) {
+          errors.push(`"${ctx}.placements" must contain 1 to ${MAX_PLACEMENTS_PER_ELEMENT} entries.`);
+          continue;
+        }
+
+        const validatedPlacements = rawPlacements
+          .map((p, pIdx) => validateDynamicPlacement(p, placementDefaults, `${ctx}(${elId})[${pIdx}]`, errors))
+          .filter(Boolean);
+
+        dynamicElements.push({
+          id: elId,
+          label,
+          classification,
+          source,
+          text: manualText,
+          fallbackValue: rawEl.fallbackValue !== undefined ? String(rawEl.fallbackValue).slice(0, 128) : '',
+          placements: validatedPlacements,
+        });
+      }
+    }
+
+    // Strict non-overlap verification: dynamic overlays & avatars MUST NEVER intersect BAKED artwork
+    for (const baked of bakedElements) {
+      for (let i = 0; i < avatars.length; i++) {
+        if (boxesOverlap(avatars[i], baked.box)) {
+          errors.push(`Avatar placement [${i}] overlaps BAKED static artwork element "${baked.id}".`);
+        }
+      }
+      for (const dyn of dynamicElements) {
+        for (let pIdx = 0; pIdx < dyn.placements.length; pIdx++) {
+          if (boxesOverlap(dyn.placements[pIdx], baked.box)) {
+            errors.push(
+              `Dynamic element "${dyn.id}" placement [${pIdx}] overlaps BAKED static artwork element "${baked.id}".`
+            );
+          }
         }
       }
     }
@@ -489,10 +620,8 @@ export function createBlueprintRegistry({ blueprintsRoot = DEFAULT_BLUEPRINTS_RO
         imagePath: imageRealPath,
         dimensions: Object.freeze({ width: realWidth, height: realHeight }),
         avatar: avatars,
-        username: usernames,
-        ticketNumber: ticketNumbers,
-        claimDate: claimDates,
-        additionalFields,
+        bakedElements,
+        dynamicElements,
       }),
     };
   }

@@ -3,7 +3,11 @@ import { BOT_BRAND, COLORS } from '../ui/theme.js';
 import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import { formatIstDateTime } from '../utils/istTime.js';
 import { renderTicketFromBlueprint } from '../services/ticketRenderer.js';
-import { buildRenderedTicketDelivery, extractTicketUserProfile } from '../services/ticketDelivery.js';
+import {
+  buildEventContext,
+  buildRenderedTicketDelivery,
+  extractTicketUserProfile,
+} from '../services/ticketDelivery.js';
 import { SNOWFLAKE_RE } from '../utils/validation.js';
 
 function buildErrorEmbed(title, subtitle, prefix) {
@@ -122,12 +126,13 @@ export function createBlueprintCommand({
         }
 
         const bp = res.blueprint;
+        const countByType = (cls) => bp.dynamicElements.filter((el) => el.classification === cls).length;
         const summary = [
           `**ID:** \`${bp.id}\``,
           `**Image:** \`${bp.imageFilename}\` (\`${bp.dimensions.width}×${bp.dimensions.height}\`)`,
           `**Avatar Slots:** ${bp.avatar.length} (${bp.avatar.map((a) => `${a.shape}/${a.crop.fit}`).join(', ')})`,
-          `**Ticket Number Placements:** ${bp.ticketNumber.length}`,
-          `**Username / Date / Extra:** ${bp.username.length} / ${bp.claimDate.length} / ${bp.additionalFields.length}`,
+          `**BAKED (Untouched):** ${bp.bakedElements.length}`,
+          `**Editable Dynamic Inventory:** USER=${countByType('USER_DYNAMIC')} · EVENT=${countByType('EVENT_DYNAMIC')} · MANUAL=${countByType('MANUAL_DYNAMIC')}`,
         ].join('\n');
 
         await message.reply(
@@ -166,11 +171,17 @@ export function createBlueprintCommand({
           : extractTicketUserProfile({ author: message.author, member: message.member });
 
         const claimedAtMs = nowFn();
+        const activeLottery = lotteryStore?.getActiveLottery?.(message.guildId) ?? null;
         const rendered = await renderTicketFromBlueprint({
           blueprint: res.blueprint,
           user: sampleProfile,
           ticketNumber: 103,
           claimedAtMs,
+          eventContext: buildEventContext({
+            guild: message.guild,
+            lottery: activeLottery,
+            blueprintId: res.blueprint.id,
+          }),
           ...renderOptions,
         });
 
@@ -296,6 +307,11 @@ export function createBlueprintCommand({
           user: profile,
           ticketNumber: ticketLookup.ticket.ticketNumber,
           claimedAtMs: ticketLookup.ticket.claimedAtMs,
+          eventContext: buildEventContext({
+            guild: message.guild,
+            lottery: ticketLookup.lottery,
+            blueprintId: ticketLookup.lottery.blueprintId,
+          }),
           renderOptions,
         });
 

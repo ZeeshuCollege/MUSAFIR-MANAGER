@@ -21,6 +21,25 @@ export function extractTicketUserProfile({ author, member }) {
 }
 
 /**
+ * Resolves guild & lottery metadata for `EVENT_DYNAMIC` ticket fields without leaking tokens.
+ */
+export function buildEventContext({ guild = null, lottery = null, blueprintId = null } = {}) {
+  const vcChannelId = lottery?.vcChannelId ?? null;
+  const cachedVc = vcChannelId ? guild?.channels?.cache?.get?.(vcChannelId) : null;
+  const hostId = lottery?.hostId ?? null;
+  const hostMember = hostId ? guild?.members?.cache?.get?.(hostId) : null;
+
+  return {
+    eventId: lottery?.id ?? 'preview-event',
+    lotteryId: lottery?.id ?? 'preview-event',
+    guildName: guild?.name ?? 'MUSAFIR',
+    vcChannel: cachedVc?.name ?? (vcChannelId ? `VC-${vcChannelId.slice(-4)}` : 'TBA'),
+    hostName: hostMember?.displayName ?? hostMember?.user?.username ?? 'Host',
+    blueprintId: lottery?.blueprintId ?? blueprintId ?? '',
+  };
+}
+
+/**
  * Builds the Discord ticket message + PNG attachment for a registration/preview.
  * When `blueprintId` is assigned, strictly validates and renders that exact blueprint;
  * never falls back silently to another event's blueprint or trial artwork.
@@ -31,7 +50,7 @@ export async function buildRenderedTicketDelivery({
   user,
   ticketNumber,
   claimedAtMs = Date.now(),
-  extraValues = {},
+  eventContext = {},
   renderOptions = {},
 }) {
   const username = user?.username ?? user?.displayName ?? user?.id ?? 'Member';
@@ -63,7 +82,7 @@ export async function buildRenderedTicketDelivery({
     user,
     ticketNumber,
     claimedAtMs,
-    extraValues,
+    eventContext,
     ...renderOptions,
   });
 

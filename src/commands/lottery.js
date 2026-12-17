@@ -10,7 +10,11 @@ import {
 } from '../ui/lotteryView.js';
 import { MAX_LOTTERY_POSITION } from '../db/lotteryStore.js';
 import { createBlueprintRegistry } from '../services/ticketBlueprintRegistry.js';
-import { buildRenderedTicketDelivery, extractTicketUserProfile } from '../services/ticketDelivery.js';
+import {
+  buildEventContext,
+  buildRenderedTicketDelivery,
+  extractTicketUserProfile,
+} from '../services/ticketDelivery.js';
 import { sanitizeSecretText } from '../utils/logger.js';
 import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
 
@@ -194,6 +198,11 @@ export function createLotteryCommands({
         user: userProfile,
         ticketNumber: ticket.ticketNumber,
         claimedAtMs: ticket.claimedAtMs,
+        eventContext: buildEventContext({
+          guild: message.guild,
+          lottery,
+          blueprintId: lottery.blueprintId,
+        }),
         renderOptions,
       });
 

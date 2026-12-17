@@ -152,24 +152,67 @@ async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, 
   return { input: clippedBuffer, left, top };
 }
 
-function buildTextElement(textValue, placement, imgWidth, imgHeight) {
-  const px = ((placement.x / 100) * imgWidth).toFixed(2);
-  const py = ((placement.y / 100) * imgHeight).toFixed(2);
+function resolveDynamicRawValue(element, placement, { user, ticketNumber, claimedAtMs, eventContext }) {
+  if (element.classification === 'MANUAL_DYNAMIC') {
+    return element.text ?? '';
+  }
+
+  if (element.classification === 'USER_DYNAMIC') {
+    const userMap = {
+      username: user?.username ?? user?.displayName ?? user?.id ?? 'Member',
+      displayName: user?.displayName ?? user?.username ?? user?.id ?? 'Member',
+      userId: String(user?.id ?? ''),
+      ticketNumber: String(ticketNumber),
+      claimDate: formatClaimDateForPlacement(claimedAtMs, placement.dateFormat),
+    };
+    return userMap[element.source] ?? '';
+  }
+
+  if (element.classification === 'EVENT_DYNAMIC') {
+    const val = eventContext?.[element.source] ?? element.fallbackValue ?? '';
+    return String(val);
+  }
+
+  return '';
+}
+
+function buildBoxClippedTextSvg(clipId, rawValue, placement, imgWidth, imgHeight) {
+  const boxLeft = (placement.x / 100) * imgWidth;
+  const boxTop = (placement.y / 100) * imgHeight;
+  const boxW = (placement.width / 100) * imgWidth;
+  const boxH = (placement.height / 100) * imgHeight;
+
+  let textX = boxLeft;
+  if (placement.align === 'center') textX = boxLeft + boxW / 2;
+  else if (placement.align === 'right') textX = boxLeft + boxW;
+
+  let textY = boxTop + boxH / 2;
+  if (placement.baseline === 'top') textY = boxTop;
+  else if (placement.baseline === 'bottom') textY = boxTop + boxH;
+
   const fontSize =
     placement.fontSizePct !== null
       ? Math.max(6, Math.round((placement.fontSizePct / 100) * imgHeight))
       : Math.round(placement.fontSizePx);
 
-  const safeText = escapeXml(formatPlacementValue(textValue, placement));
+  const safeText = escapeXml(formatPlacementValue(rawValue, placement));
   const anchor = mapAlignToAnchor(placement.align);
   const baseline = mapBaseline(placement.baseline);
+  const centerX = (boxLeft + boxW / 2).toFixed(2);
+  const centerY = (boxTop + boxH / 2).toFixed(2);
   const transformAttr =
-    placement.rotateDeg !== 0 ? ` transform="rotate(${placement.rotateDeg} ${px} ${py})"` : '';
+    placement.rotateDeg !== 0 ? ` transform="rotate(${placement.rotateDeg} ${centerX} ${centerY})"` : '';
   const letterSpacingAttr =
     placement.letterSpacing !== 0 ? ` letter-spacing="${placement.letterSpacing}"` : '';
 
-  return (
-    `<text x="${px}" y="${py}"` +
+  const clipDef =
+    `<clipPath id="${clipId}">` +
+    `<rect x="${boxLeft.toFixed(2)}" y="${boxTop.toFixed(2)}" width="${boxW.toFixed(2)}" height="${boxH.toFixed(2)}" />` +
+    `</clipPath>`;
+
+  const textNode =
+    `<g clip-path="url(#${clipId})">` +
+    `<text x="${textX.toFixed(2)}" y="${textY.toFixed(2)}"` +
     ` font-family="${escapeXml(placement.fontFamily)}"` +
     ` font-size="${fontSize}"` +
     ` font-weight="${escapeXml(placement.fontWeight)}"` +
@@ -177,20 +220,23 @@ function buildTextElement(textValue, placement, imgWidth, imgHeight) {
     ` fill="${escapeXml(placement.color)}"` +
     ` text-anchor="${anchor}"` +
     ` dominant-baseline="${baseline}"` +
-    `${transformAttr}>${safeText}</text>`
-  );
+    `${transformAttr}>${safeText}</text>` +
+    `</g>`;
+
+  return { clipDef, textNode };
 }
 
 /**
- * Renders a personalized ticket PNG over the user's untouched original blueprint artwork.
- * Never resizes, redraws, or overwrites the source background image.
+ * Renders a personalized ticket PNG strictly over the explicitly permitted dynamic boxes
+ * (`EVENT_DYNAMIC`, `USER_DYNAMIC`, `MANUAL_DYNAMIC`) and `avatar` slots, skipping all
+ * `BAKED` regions and hard-clipping text inside its declared box boundaries.
  */
 export async function renderTicketFromBlueprint({
   blueprint,
   user,
   ticketNumber,
   claimedAtMs = Date.now(),
-  extraValues = {},
+  eventContext = {},
   fetchImpl = globalThis.fetch,
 }) {
   const bgBuffer = await fs.readFile(blueprint.imagePath);
@@ -214,29 +260,43 @@ export async function renderTicketFromBlueprint({
     );
   }
 
-  const svgNodes = [];
-  const rawUsername = user?.username ?? user?.displayName ?? user?.id ?? 'Member';
-  for (const p of blueprint.username) {
-    svgNodes.push(buildTextElement(rawUsername, p, imgWidth, imgHeight));
-  }
-  for (const p of blueprint.ticketNumber) {
-    svgNodes.push(buildTextElement(String(ticketNumber), p, imgWidth, imgHeight));
-  }
-  for (const p of blueprint.claimDate) {
-    svgNodes.push(buildTextElement(formatClaimDateForPlacement(claimedAtMs, p.dateFormat), p, imgWidth, imgHeight));
-  }
-  for (const extra of blueprint.additionalFields ?? []) {
-    const val = extraValues[extra.key] ?? extra.defaultValue ?? '';
-    if (String(val).trim().length === 0) continue;
-    for (const p of extra.placements) {
-      svgNodes.push(buildTextElement(String(val), p, imgWidth, imgHeight));
+  const clipDefs = [];
+  const textGroups = [];
+  let clipCounter = 0;
+
+  for (const element of blueprint.dynamicElements) {
+    if (element.classification === 'BAKED') continue;
+    for (const placement of element.placements) {
+      const rawValue = resolveDynamicRawValue(element, placement, {
+        user,
+        ticketNumber,
+        claimedAtMs,
+        eventContext,
+      });
+      if (String(rawValue).trim().length === 0) continue;
+
+      const clipId = `bpclip_${clipCounter++}`;
+      const { clipDef, textNode } = buildBoxClippedTextSvg(
+        clipId,
+        rawValue,
+        placement,
+        imgWidth,
+        imgHeight
+      );
+      clipDefs.push(clipDef);
+      textGroups.push(textNode);
     }
   }
 
-  const overlaySvg = Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${imgWidth}" height="${imgHeight}" viewBox="0 0 ${imgWidth} ${imgHeight}">${svgNodes.join('')}</svg>`
-  );
-  compositeLayers.push({ input: overlaySvg, left: 0, top: 0 });
+  if (textGroups.length > 0) {
+    const overlaySvg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${imgWidth}" height="${imgHeight}" viewBox="0 0 ${imgWidth} ${imgHeight}">` +
+        `<defs>${clipDefs.join('')}</defs>` +
+        `${textGroups.join('')}` +
+        `</svg>`
+    );
+    compositeLayers.push({ input: overlaySvg, left: 0, top: 0 });
+  }
 
   const outBuffer = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
     .composite(compositeLayers)
