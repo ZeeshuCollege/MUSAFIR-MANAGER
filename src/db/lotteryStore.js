@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { assertSnowflake, clampInt } from '../utils/validation.js';
+import { assertSnowflake, clampInt, sha256Hex } from '../utils/validation.js';
 import { drawCsprngWinners } from './giveawayStore.js';
 
 export const MAX_LOTTERY_POSITION = 50;
@@ -237,11 +237,8 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
         if (typeof snapshot.detailsJson !== 'string' || snapshot.detailsJson.length === 0) {
           throw new Error('Blueprint snapshot requires a non-empty detailsJson string.');
         }
-        const computedImgHash = crypto.createHash('sha256').update(imgBuf).digest('hex');
-        const computedDetailsHash = crypto
-          .createHash('sha256')
-          .update(snapshot.detailsJson, 'utf8')
-          .digest('hex');
+        const computedImgHash = sha256Hex(imgBuf);
+        const computedDetailsHash = sha256Hex(snapshot.detailsJson, 'utf8');
         if (snapshot.imageSha256 && snapshot.imageSha256 !== computedImgHash) {
           throw new Error('Blueprint snapshot image SHA-256 verification failed.');
         }

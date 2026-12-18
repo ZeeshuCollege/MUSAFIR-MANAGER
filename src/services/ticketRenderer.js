@@ -1,15 +1,15 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import sharp from 'sharp';
 import { formatIstDateShort, formatIstDateTime, formatIstDateUpper } from '../utils/istTime.js';
-import { sanitizeSecretText } from '../utils/logger.js';
-import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
+import { boundedCacheSet, cleanTextLine, sanitizeDiscordCdnUrl, sha256Hex } from '../utils/validation.js';
 
 const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 25_000_000;
 const AVATAR_TIMEOUT_MS = 5000;
-const MAX_CLEAN_CACHE = 8;
+const MAX_DISCORD_SAFE_BYTES = 7_500_000;
 const cleanedBgCache = new Map();
+const textFitCache = new Map();
+const avatarMaskCache = new Map();
 
 function escapeXml(text) {
   return String(text ?? '')
@@ -20,10 +20,6 @@ function escapeXml(text) {
     .replace(/'/g, '&#39;');
 }
 
-function stripControlChars(text) {
-  return sanitizeSecretText(String(text ?? '')).replace(/[\u0000-\u001F\u007F]/g, '').trim();
-}
-
 function formatClaimDateForPlacement(claimedAtMs, dateFormat) {
   if (dateFormat === 'ist_datetime') return formatIstDateTime(claimedAtMs);
   if (dateFormat === 'ist_date_upper') return formatIstDateUpper(claimedAtMs);
@@ -31,7 +27,7 @@ function formatClaimDateForPlacement(claimedAtMs, dateFormat) {
 }
 
 function formatPlacementValue(rawText, placement) {
-  let clean = stripControlChars(rawText);
+  let clean = cleanTextLine(rawText, 256);
   if (placement.padLength > 0 && /^\d+$/.test(clean)) {
     clean = clean.padStart(placement.padLength, '0');
   }
@@ -402,6 +398,50 @@ async function cleanPlaceholderGlyphsInMemory(
   return { cleanedBuffer, placementOverrides };
 }
 
+function getCachedAvatarCompositeSteps({ targetW, targetH, shape, borderRadiusPct, border }) {
+  const key = `${targetW}x${targetH}:${shape}:${borderRadiusPct}:${border?.color ?? ''}:${border?.widthPx ?? 0}`;
+  let steps = avatarMaskCache.get(key);
+  if (steps) return steps;
+
+  let maskShapeSvg;
+  let borderShapeSvg = '';
+  const inset = border ? border.widthPx / 2 : 0;
+
+  if (shape === 'circle') {
+    const r = targetW / 2;
+    maskShapeSvg = `<circle cx="${r}" cy="${r}" r="${r}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<circle cx="${r}" cy="${r}" r="${Math.max(1, r - inset)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
+  } else if (shape === 'rounded') {
+    const radiusPx = Math.round((Math.min(targetW, targetH) * borderRadiusPct) / 100);
+    maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" rx="${radiusPx}" ry="${radiusPx}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" rx="${radiusPx}" ry="${radiusPx}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
+  } else {
+    maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
+  }
+
+  steps = [
+    {
+      input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">${maskShapeSvg}</svg>`),
+      blend: 'dest-in',
+    },
+  ];
+  if (borderShapeSvg) {
+    steps.push({
+      input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">${borderShapeSvg}</svg>`),
+      blend: 'over',
+    });
+  }
+  boundedCacheSet(avatarMaskCache, key, steps, 24);
+  return steps;
+}
+
 async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, avatarBuffer, initialChar }) {
   const rawLeft = Math.round((avatarPlacement.x / 100) * imgWidth);
   const rawTop = Math.round((avatarPlacement.y / 100) * imgHeight);
@@ -421,33 +461,13 @@ async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, 
     targetH = diameter;
   }
 
-  let maskShapeSvg;
-  let borderShapeSvg = '';
-  const border = avatarPlacement.border;
-  const inset = border ? border.widthPx / 2 : 0;
-
-  if (avatarPlacement.shape === 'circle') {
-    const r = targetW / 2;
-    maskShapeSvg = `<circle cx="${r}" cy="${r}" r="${r}" fill="#ffffff" />`;
-    if (border) {
-      borderShapeSvg = `<circle cx="${r}" cy="${r}" r="${Math.max(1, r - inset)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
-    }
-  } else if (avatarPlacement.shape === 'rounded') {
-    const radiusPx = Math.round((Math.min(targetW, targetH) * avatarPlacement.borderRadiusPct) / 100);
-    maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" rx="${radiusPx}" ry="${radiusPx}" fill="#ffffff" />`;
-    if (border) {
-      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" rx="${radiusPx}" ry="${radiusPx}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
-    }
-  } else {
-    maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" fill="#ffffff" />`;
-    if (border) {
-      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
-    }
-  }
-
-  const maskSvg = Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">${maskShapeSvg}</svg>`
-  );
+  const compositeSteps = getCachedAvatarCompositeSteps({
+    targetW,
+    targetH,
+    shape: avatarPlacement.shape,
+    borderRadiusPct: avatarPlacement.borderRadiusPct,
+    border: avatarPlacement.border,
+  });
 
   let baseLayer;
   if (avatarBuffer) {
@@ -460,31 +480,22 @@ async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, 
       .ensureAlpha()
       .toBuffer();
   } else {
-    const safeInitial = escapeXml(stripControlChars(initialChar || 'M').slice(0, 1).toUpperCase() || 'M');
+    const safeInitial = escapeXml(cleanTextLine(initialChar || 'M', 1).toUpperCase() || 'M');
     const fontPx = Math.max(12, Math.round(Math.min(targetW, targetH) * 0.45));
-    baseLayer = await sharp(
-      Buffer.from(
-        `<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">` +
-          `<rect width="${targetW}" height="${targetH}" fill="#40583B" />` +
-          `<text x="${targetW / 2}" y="${targetH / 2}" font-family="Arial, sans-serif" font-weight="bold" font-size="${fontPx}" fill="#fcf5da" text-anchor="middle" dominant-baseline="central">${safeInitial}</text>` +
-          `</svg>`
-      )
-    )
-      .png()
-      .toBuffer();
+    baseLayer = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">` +
+        `<rect width="${targetW}" height="${targetH}" fill="#40583B" />` +
+        `<text x="${targetW / 2}" y="${targetH / 2}" font-family="Arial, sans-serif" font-weight="bold" font-size="${fontPx}" fill="#fcf5da" text-anchor="middle" dominant-baseline="central">${safeInitial}</text>` +
+        `</svg>`
+    );
   }
 
-  const compositeSteps = [{ input: maskSvg, blend: 'dest-in' }];
-  if (borderShapeSvg) {
-    compositeSteps.push({
-      input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">${borderShapeSvg}</svg>`),
-      blend: 'over',
-    });
-  }
+  const { data, info } = await sharp(baseLayer)
+    .composite(compositeSteps)
+    .raw()
+    .toBuffer({ resolveWithObject: true });
 
-  const clippedBuffer = await sharp(baseLayer).composite(compositeSteps).png().toBuffer();
-
-  return { input: clippedBuffer, left, top };
+  return { input: data, raw: { width: info.width, height: info.height, channels: info.channels }, left, top };
 }
 
 function resolveDynamicRawValue(element, placement, { blueprint, user, ticketNumber, claimedAtMs, eventContext }) {
@@ -547,6 +558,10 @@ async function fitTextSize({ safeText, placement, initialFontSize, availFlowPx, 
     return initialFontSize;
   }
 
+  const cacheKey = `${safeText}\0${placement.fontFamily}\0${placement.fontWeight}\0${initialFontSize}\0${placement.letterSpacing}\0${Math.round(availFlowPx)}\0${Math.round(availCrossPx)}`;
+  const cached = textFitCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   let fontSize = Math.min(initialFontSize, Math.max(6, Math.floor(availCrossPx)));
   const probeW = Math.max(600, Math.round(availFlowPx * 4));
   const probeH = Math.max(200, Math.round(fontSize * 2.4));
@@ -579,6 +594,7 @@ async function fitTextSize({ safeText, placement, initialFontSize, availFlowPx, 
     }
   }
 
+  boundedCacheSet(textFitCache, cacheKey, fontSize, 512);
   return fontSize;
 }
 
@@ -670,7 +686,11 @@ export async function renderTicketFromBlueprint({
     ? imageBuffer
     : await fs.readFile(blueprint.imagePath);
 
-  const bgMeta = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
+  const [bgMeta, avatarBuffer] = await Promise.all([
+    sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata(),
+    fetchSafeAvatarBuffer(user?.avatarURL, fetchImpl),
+  ]);
+
   const imgWidth = bgMeta.width;
   const imgHeight = bgMeta.height;
   if (imgWidth !== blueprint.dimensions.width || imgHeight !== blueprint.dimensions.height) {
@@ -688,18 +708,14 @@ export async function renderTicketFromBlueprint({
     blueprint.placeholderCleanup?.enabled === true &&
     blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup'
   ) {
-    const bgHash = crypto.createHash('sha256').update(bgBuffer).digest('hex');
-    const boxesHash = crypto
-      .createHash('sha256')
-      .update(
-        JSON.stringify(
-          blueprint.dynamicElements.map((el) =>
-            el.placements.map((p) => [p.x, p.y, p.width, p.height, p.placeholderText ?? '', p.align, p.rotateDeg])
-          )
+    const bgHash = sha256Hex(bgBuffer);
+    const boxesHash = sha256Hex(
+      JSON.stringify(
+        blueprint.dynamicElements.map((el) =>
+          el.placements.map((p) => [p.x, p.y, p.width, p.height, p.placeholderText ?? '', p.align, p.rotateDeg])
         )
       )
-      .digest('hex')
-      .slice(0, 16);
+    ).slice(0, 16);
     const cacheKey = `${blueprint.id}:${bgHash}:${boxesHash}:${blueprint.placeholderCleanup.failIfUnidentified !== false}`;
     let cached = cleanedBgCache.get(cacheKey);
     if (!cached) {
@@ -710,34 +726,14 @@ export async function renderTicketFromBlueprint({
         blueprint.dynamicElements,
         { failIfUnidentified: blueprint.placeholderCleanup?.failIfUnidentified !== false }
       );
-      if (cleanedBgCache.size >= MAX_CLEAN_CACHE) {
-        const oldestKey = cleanedBgCache.keys().next().value;
-        cleanedBgCache.delete(oldestKey);
-      }
-      cleanedBgCache.set(cacheKey, cached);
+      boundedCacheSet(cleanedBgCache, cacheKey, cached, 8);
     }
     bgBuffer = cached.cleanedBuffer;
     placementOverrides = cached.placementOverrides;
   }
 
-  const avatarBuffer = await fetchSafeAvatarBuffer(user?.avatarURL, fetchImpl);
-  const initialChar = stripControlChars(user?.username ?? user?.displayName ?? 'M');
-
-  const compositeLayers = [];
-  for (const av of blueprint.avatar) {
-    compositeLayers.push(
-      await renderClippedAvatarLayer({
-        avatarPlacement: av,
-        imgWidth,
-        imgHeight,
-        avatarBuffer,
-        initialChar,
-      })
-    );
-  }
-
-  const clipDefs = [];
-  const textGroups = [];
+  const initialChar = cleanTextLine(user?.username ?? user?.displayName ?? 'M', 8);
+  const pendingTextItems = [];
   let clipCounter = 0;
 
   for (const element of blueprint.dynamicElements) {
@@ -751,35 +747,59 @@ export async function renderTicketFromBlueprint({
         eventContext,
       });
       if (String(rawValue).trim().length === 0) continue;
-
-      const clipId = `bpclip_${clipCounter++}`;
-      const { clipDef, textNode } = await buildTextOverlayItem(
-        clipId,
-        rawValue,
-        placement,
-        placementOverrides.get(placement) ?? null,
-        imgWidth,
-        imgHeight
+      pendingTextItems.push(
+        buildTextOverlayItem(
+          `bpclip_${clipCounter++}`,
+          rawValue,
+          placement,
+          placementOverrides.get(placement) ?? null,
+          imgWidth,
+          imgHeight
+        )
       );
-      if (clipDef) clipDefs.push(clipDef);
-      textGroups.push(textNode);
     }
   }
 
-  if (textGroups.length > 0) {
+  const [avatarLayers, textOverlays] = await Promise.all([
+    Promise.all(
+      blueprint.avatar.map((av) =>
+        renderClippedAvatarLayer({
+          avatarPlacement: av,
+          imgWidth,
+          imgHeight,
+          avatarBuffer,
+          initialChar,
+        })
+      )
+    ),
+    Promise.all(pendingTextItems),
+  ]);
+
+  const compositeLayers = [...avatarLayers];
+  if (textOverlays.length > 0) {
+    const clipDefs = [];
+    const textNodes = [];
+    for (const item of textOverlays) {
+      if (item.clipDef) clipDefs.push(item.clipDef);
+      textNodes.push(item.textNode);
+    }
     const defsBlock = clipDefs.length > 0 ? `<defs>${clipDefs.join('')}</defs>` : '';
     const overlaySvg = Buffer.from(
       `<svg xmlns="http://www.w3.org/2000/svg" width="${imgWidth}" height="${imgHeight}" viewBox="0 0 ${imgWidth} ${imgHeight}">` +
-        `${defsBlock}${textGroups.join('')}` +
+        `${defsBlock}${textNodes.join('')}` +
         `</svg>`
     );
     compositeLayers.push({ input: overlaySvg, left: 0, top: 0 });
   }
 
-  const outBuffer = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
-    .composite(compositeLayers)
-    .png({ compressionLevel: 9, adaptiveFiltering: true })
-    .toBuffer();
+  const pipeline = sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).composite(compositeLayers);
+  let outBuffer = await pipeline.png({ compressionLevel: 4, adaptiveFiltering: false }).toBuffer();
+  if (outBuffer.length > MAX_DISCORD_SAFE_BYTES) {
+    outBuffer = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
+      .composite(compositeLayers)
+      .png({ compressionLevel: 6, adaptiveFiltering: true })
+      .toBuffer();
+  }
 
   return {
     buffer: outBuffer,

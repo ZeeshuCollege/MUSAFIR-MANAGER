@@ -2731,7 +2731,7 @@ export function createGiveawayStore(db, { nowFn = () => Date.now() } = {}) {
 
 ```javascript
 import crypto from 'node:crypto';
-import { assertSnowflake, clampInt } from '../utils/validation.js';
+import { assertSnowflake, clampInt, sha256Hex } from '../utils/validation.js';
 import { drawCsprngWinners } from './giveawayStore.js';
 
 export const MAX_LOTTERY_POSITION = 50;
@@ -2969,11 +2969,8 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
         if (typeof snapshot.detailsJson !== 'string' || snapshot.detailsJson.length === 0) {
           throw new Error('Blueprint snapshot requires a non-empty detailsJson string.');
         }
-        const computedImgHash = crypto.createHash('sha256').update(imgBuf).digest('hex');
-        const computedDetailsHash = crypto
-          .createHash('sha256')
-          .update(snapshot.detailsJson, 'utf8')
-          .digest('hex');
+        const computedImgHash = sha256Hex(imgBuf);
+        const computedDetailsHash = sha256Hex(snapshot.detailsJson, 'utf8');
         if (snapshot.imageSha256 && snapshot.imageSha256 !== computedImgHash) {
           throw new Error('Blueprint snapshot image SHA-256 verification failed.');
         }
@@ -3295,12 +3292,11 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
 #### `src/services/ticketBlueprintRegistry.js`
 
 ```javascript
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { sanitizeSecretText } from '../utils/logger.js';
+import { boundedCacheSet, cleanTextLine, sha256Hex } from '../utils/validation.js';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const DEFAULT_TICKET_BLUEPRINT_DIR = path.join(PROJECT_ROOT, 'assets', 'ticket-blueprint');
@@ -3398,6 +3394,8 @@ const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 25_000_000;
 const MAX_TEXT_ELEMENTS = 40;
 const MAX_PLACEMENTS_PER_ELEMENT = 10;
+const MAX_SNAPSHOT_CACHE = 16;
+const snapshotValidationCache = new Map();
 
 function hasForbiddenKeys(value, depth = 0) {
   if (depth > 8 || value === null || typeof value !== 'object') return false;
@@ -3413,10 +3411,6 @@ function hasForbiddenKeys(value, depth = 0) {
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function sanitizeCleanString(value, maxLen = 256) {
-  return sanitizeSecretText(String(value ?? '')).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
 }
 
 function checkPct(value, label, errors, { min = 0, max = 100, exclusiveMin = false } = {}) {
@@ -3725,7 +3719,7 @@ function validateAndNormalizeEventConfig(rawEvent, errors) {
       errors.push(`"event.${field}" must be a string.`);
       continue;
     }
-    normalized[field] = sanitizeCleanString(rawVal, 256);
+    normalized[field] = cleanTextLine(rawVal, 256);
   }
 
   if (normalized.date && !normalized.displayDate) normalized.displayDate = normalized.date;
@@ -3747,7 +3741,7 @@ function validateAndNormalizeEventConfig(rawEvent, errors) {
           errors.push(`"event.customFields.${k}" must be a string.`);
           continue;
         }
-        customFields[k] = sanitizeCleanString(v, 256);
+        customFields[k] = cleanTextLine(v, 256);
       }
     }
   }
@@ -4061,7 +4055,7 @@ export async function validateDetailsAndImageBuffer({
       }
       seenIds.add(elId);
 
-      const label = typeof rawEl.label === 'string' ? sanitizeCleanString(rawEl.label, 160) : '';
+      const label = typeof rawEl.label === 'string' ? cleanTextLine(rawEl.label, 160) : '';
       if (!label) {
         errors.push(`"${ctx}.label" must describe the text element.`);
       }
@@ -4104,7 +4098,7 @@ export async function validateDetailsAndImageBuffer({
         }
       } else if (classification === 'MANUAL_DYNAMIC') {
         const rawManual = rawEl.text ?? rawEl.value;
-        manualText = typeof rawManual === 'string' ? sanitizeCleanString(rawManual, 256) : '';
+        manualText = typeof rawManual === 'string' ? cleanTextLine(rawManual, 256) : '';
         if (!manualText) {
           errors.push(`"${ctx}" (MANUAL_DYNAMIC) requires explicit configured "text".`);
         }
@@ -4191,8 +4185,8 @@ export async function validateDetailsAndImageBuffer({
     }
   }
 
-  const imageSha256 = crypto.createHash('sha256').update(imageBuffer).digest('hex');
-  const detailsSha256 = crypto.createHash('sha256').update(detailsJson, 'utf8').digest('hex');
+  const imageSha256 = sha256Hex(imageBuffer);
+  const detailsSha256 = sha256Hex(detailsJson, 'utf8');
 
   return {
     ok: true,
@@ -4223,8 +4217,8 @@ export async function validateBlueprintSnapshot(snapshot) {
     return { ok: false, errors: ['Ticket blueprint snapshot is missing or incomplete.'] };
   }
 
-  const actualImgSha = crypto.createHash('sha256').update(snapshot.imagePng).digest('hex');
-  const actualDetailsSha = crypto.createHash('sha256').update(snapshot.detailsJson, 'utf8').digest('hex');
+  const actualImgSha = sha256Hex(snapshot.imagePng);
+  const actualDetailsSha = sha256Hex(snapshot.detailsJson, 'utf8');
   if (snapshot.imageSha256 && snapshot.imageSha256 !== actualImgSha) {
     return { ok: false, errors: ['Ticket blueprint snapshot PNG integrity check (SHA-256) failed.'] };
   }
@@ -4232,13 +4226,21 @@ export async function validateBlueprintSnapshot(snapshot) {
     return { ok: false, errors: ['Ticket blueprint snapshot JSON integrity check (SHA-256) failed.'] };
   }
 
-  return validateDetailsAndImageBuffer({
+  const cacheKey = `${actualImgSha}:${actualDetailsSha}`;
+  const cached = snapshotValidationCache.get(cacheKey);
+  if (cached) return cached;
+
+  const validated = await validateDetailsAndImageBuffer({
     imageBuffer: snapshot.imagePng,
     detailsJson: snapshot.detailsJson,
     imageFilename: TICKET_IMAGE_FILENAME,
     allowLegacyCleanup: true,
     verifyCleanAreas: false,
   });
+  if (validated.ok) {
+    boundedCacheSet(snapshotValidationCache, cacheKey, validated, MAX_SNAPSHOT_CACHE);
+  }
+  return validated;
 }
 
 /**
@@ -4497,26 +4499,23 @@ export function createTicketBlueprintLoader({
     validateLegacyBlueprint,
   });
 }
-
-// Re-export under previous factory name alias for minimal churn if referenced in utilities
-export const createBlueprintRegistry = createTicketBlueprintLoader;
 ```
 
 #### `src/services/ticketRenderer.js`
 
 ```javascript
-import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import sharp from 'sharp';
 import { formatIstDateShort, formatIstDateTime, formatIstDateUpper } from '../utils/istTime.js';
-import { sanitizeSecretText } from '../utils/logger.js';
-import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
+import { boundedCacheSet, cleanTextLine, sanitizeDiscordCdnUrl, sha256Hex } from '../utils/validation.js';
 
 const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 25_000_000;
 const AVATAR_TIMEOUT_MS = 5000;
-const MAX_CLEAN_CACHE = 8;
+const MAX_DISCORD_SAFE_BYTES = 7_500_000;
 const cleanedBgCache = new Map();
+const textFitCache = new Map();
+const avatarMaskCache = new Map();
 
 function escapeXml(text) {
   return String(text ?? '')
@@ -4527,10 +4526,6 @@ function escapeXml(text) {
     .replace(/'/g, '&#39;');
 }
 
-function stripControlChars(text) {
-  return sanitizeSecretText(String(text ?? '')).replace(/[\u0000-\u001F\u007F]/g, '').trim();
-}
-
 function formatClaimDateForPlacement(claimedAtMs, dateFormat) {
   if (dateFormat === 'ist_datetime') return formatIstDateTime(claimedAtMs);
   if (dateFormat === 'ist_date_upper') return formatIstDateUpper(claimedAtMs);
@@ -4538,7 +4533,7 @@ function formatClaimDateForPlacement(claimedAtMs, dateFormat) {
 }
 
 function formatPlacementValue(rawText, placement) {
-  let clean = stripControlChars(rawText);
+  let clean = cleanTextLine(rawText, 256);
   if (placement.padLength > 0 && /^\d+$/.test(clean)) {
     clean = clean.padStart(placement.padLength, '0');
   }
@@ -4909,6 +4904,50 @@ async function cleanPlaceholderGlyphsInMemory(
   return { cleanedBuffer, placementOverrides };
 }
 
+function getCachedAvatarCompositeSteps({ targetW, targetH, shape, borderRadiusPct, border }) {
+  const key = `${targetW}x${targetH}:${shape}:${borderRadiusPct}:${border?.color ?? ''}:${border?.widthPx ?? 0}`;
+  let steps = avatarMaskCache.get(key);
+  if (steps) return steps;
+
+  let maskShapeSvg;
+  let borderShapeSvg = '';
+  const inset = border ? border.widthPx / 2 : 0;
+
+  if (shape === 'circle') {
+    const r = targetW / 2;
+    maskShapeSvg = `<circle cx="${r}" cy="${r}" r="${r}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<circle cx="${r}" cy="${r}" r="${Math.max(1, r - inset)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
+  } else if (shape === 'rounded') {
+    const radiusPx = Math.round((Math.min(targetW, targetH) * borderRadiusPct) / 100);
+    maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" rx="${radiusPx}" ry="${radiusPx}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" rx="${radiusPx}" ry="${radiusPx}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
+  } else {
+    maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" fill="#ffffff" />`;
+    if (border) {
+      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
+    }
+  }
+
+  steps = [
+    {
+      input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">${maskShapeSvg}</svg>`),
+      blend: 'dest-in',
+    },
+  ];
+  if (borderShapeSvg) {
+    steps.push({
+      input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">${borderShapeSvg}</svg>`),
+      blend: 'over',
+    });
+  }
+  boundedCacheSet(avatarMaskCache, key, steps, 24);
+  return steps;
+}
+
 async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, avatarBuffer, initialChar }) {
   const rawLeft = Math.round((avatarPlacement.x / 100) * imgWidth);
   const rawTop = Math.round((avatarPlacement.y / 100) * imgHeight);
@@ -4928,33 +4967,13 @@ async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, 
     targetH = diameter;
   }
 
-  let maskShapeSvg;
-  let borderShapeSvg = '';
-  const border = avatarPlacement.border;
-  const inset = border ? border.widthPx / 2 : 0;
-
-  if (avatarPlacement.shape === 'circle') {
-    const r = targetW / 2;
-    maskShapeSvg = `<circle cx="${r}" cy="${r}" r="${r}" fill="#ffffff" />`;
-    if (border) {
-      borderShapeSvg = `<circle cx="${r}" cy="${r}" r="${Math.max(1, r - inset)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
-    }
-  } else if (avatarPlacement.shape === 'rounded') {
-    const radiusPx = Math.round((Math.min(targetW, targetH) * avatarPlacement.borderRadiusPct) / 100);
-    maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" rx="${radiusPx}" ry="${radiusPx}" fill="#ffffff" />`;
-    if (border) {
-      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" rx="${radiusPx}" ry="${radiusPx}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
-    }
-  } else {
-    maskShapeSvg = `<rect x="0" y="0" width="${targetW}" height="${targetH}" fill="#ffffff" />`;
-    if (border) {
-      borderShapeSvg = `<rect x="${inset}" y="${inset}" width="${Math.max(1, targetW - border.widthPx)}" height="${Math.max(1, targetH - border.widthPx)}" fill="none" stroke="${escapeXml(border.color)}" stroke-width="${border.widthPx}" />`;
-    }
-  }
-
-  const maskSvg = Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">${maskShapeSvg}</svg>`
-  );
+  const compositeSteps = getCachedAvatarCompositeSteps({
+    targetW,
+    targetH,
+    shape: avatarPlacement.shape,
+    borderRadiusPct: avatarPlacement.borderRadiusPct,
+    border: avatarPlacement.border,
+  });
 
   let baseLayer;
   if (avatarBuffer) {
@@ -4967,31 +4986,22 @@ async function renderClippedAvatarLayer({ avatarPlacement, imgWidth, imgHeight, 
       .ensureAlpha()
       .toBuffer();
   } else {
-    const safeInitial = escapeXml(stripControlChars(initialChar || 'M').slice(0, 1).toUpperCase() || 'M');
+    const safeInitial = escapeXml(cleanTextLine(initialChar || 'M', 1).toUpperCase() || 'M');
     const fontPx = Math.max(12, Math.round(Math.min(targetW, targetH) * 0.45));
-    baseLayer = await sharp(
-      Buffer.from(
-        `<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">` +
-          `<rect width="${targetW}" height="${targetH}" fill="#40583B" />` +
-          `<text x="${targetW / 2}" y="${targetH / 2}" font-family="Arial, sans-serif" font-weight="bold" font-size="${fontPx}" fill="#fcf5da" text-anchor="middle" dominant-baseline="central">${safeInitial}</text>` +
-          `</svg>`
-      )
-    )
-      .png()
-      .toBuffer();
+    baseLayer = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">` +
+        `<rect width="${targetW}" height="${targetH}" fill="#40583B" />` +
+        `<text x="${targetW / 2}" y="${targetH / 2}" font-family="Arial, sans-serif" font-weight="bold" font-size="${fontPx}" fill="#fcf5da" text-anchor="middle" dominant-baseline="central">${safeInitial}</text>` +
+        `</svg>`
+    );
   }
 
-  const compositeSteps = [{ input: maskSvg, blend: 'dest-in' }];
-  if (borderShapeSvg) {
-    compositeSteps.push({
-      input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${targetW}" height="${targetH}">${borderShapeSvg}</svg>`),
-      blend: 'over',
-    });
-  }
+  const { data, info } = await sharp(baseLayer)
+    .composite(compositeSteps)
+    .raw()
+    .toBuffer({ resolveWithObject: true });
 
-  const clippedBuffer = await sharp(baseLayer).composite(compositeSteps).png().toBuffer();
-
-  return { input: clippedBuffer, left, top };
+  return { input: data, raw: { width: info.width, height: info.height, channels: info.channels }, left, top };
 }
 
 function resolveDynamicRawValue(element, placement, { blueprint, user, ticketNumber, claimedAtMs, eventContext }) {
@@ -5054,6 +5064,10 @@ async function fitTextSize({ safeText, placement, initialFontSize, availFlowPx, 
     return initialFontSize;
   }
 
+  const cacheKey = `${safeText}\0${placement.fontFamily}\0${placement.fontWeight}\0${initialFontSize}\0${placement.letterSpacing}\0${Math.round(availFlowPx)}\0${Math.round(availCrossPx)}`;
+  const cached = textFitCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   let fontSize = Math.min(initialFontSize, Math.max(6, Math.floor(availCrossPx)));
   const probeW = Math.max(600, Math.round(availFlowPx * 4));
   const probeH = Math.max(200, Math.round(fontSize * 2.4));
@@ -5086,6 +5100,7 @@ async function fitTextSize({ safeText, placement, initialFontSize, availFlowPx, 
     }
   }
 
+  boundedCacheSet(textFitCache, cacheKey, fontSize, 512);
   return fontSize;
 }
 
@@ -5177,7 +5192,11 @@ export async function renderTicketFromBlueprint({
     ? imageBuffer
     : await fs.readFile(blueprint.imagePath);
 
-  const bgMeta = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
+  const [bgMeta, avatarBuffer] = await Promise.all([
+    sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata(),
+    fetchSafeAvatarBuffer(user?.avatarURL, fetchImpl),
+  ]);
+
   const imgWidth = bgMeta.width;
   const imgHeight = bgMeta.height;
   if (imgWidth !== blueprint.dimensions.width || imgHeight !== blueprint.dimensions.height) {
@@ -5195,18 +5214,14 @@ export async function renderTicketFromBlueprint({
     blueprint.placeholderCleanup?.enabled === true &&
     blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup'
   ) {
-    const bgHash = crypto.createHash('sha256').update(bgBuffer).digest('hex');
-    const boxesHash = crypto
-      .createHash('sha256')
-      .update(
-        JSON.stringify(
-          blueprint.dynamicElements.map((el) =>
-            el.placements.map((p) => [p.x, p.y, p.width, p.height, p.placeholderText ?? '', p.align, p.rotateDeg])
-          )
+    const bgHash = sha256Hex(bgBuffer);
+    const boxesHash = sha256Hex(
+      JSON.stringify(
+        blueprint.dynamicElements.map((el) =>
+          el.placements.map((p) => [p.x, p.y, p.width, p.height, p.placeholderText ?? '', p.align, p.rotateDeg])
         )
       )
-      .digest('hex')
-      .slice(0, 16);
+    ).slice(0, 16);
     const cacheKey = `${blueprint.id}:${bgHash}:${boxesHash}:${blueprint.placeholderCleanup.failIfUnidentified !== false}`;
     let cached = cleanedBgCache.get(cacheKey);
     if (!cached) {
@@ -5217,34 +5232,14 @@ export async function renderTicketFromBlueprint({
         blueprint.dynamicElements,
         { failIfUnidentified: blueprint.placeholderCleanup?.failIfUnidentified !== false }
       );
-      if (cleanedBgCache.size >= MAX_CLEAN_CACHE) {
-        const oldestKey = cleanedBgCache.keys().next().value;
-        cleanedBgCache.delete(oldestKey);
-      }
-      cleanedBgCache.set(cacheKey, cached);
+      boundedCacheSet(cleanedBgCache, cacheKey, cached, 8);
     }
     bgBuffer = cached.cleanedBuffer;
     placementOverrides = cached.placementOverrides;
   }
 
-  const avatarBuffer = await fetchSafeAvatarBuffer(user?.avatarURL, fetchImpl);
-  const initialChar = stripControlChars(user?.username ?? user?.displayName ?? 'M');
-
-  const compositeLayers = [];
-  for (const av of blueprint.avatar) {
-    compositeLayers.push(
-      await renderClippedAvatarLayer({
-        avatarPlacement: av,
-        imgWidth,
-        imgHeight,
-        avatarBuffer,
-        initialChar,
-      })
-    );
-  }
-
-  const clipDefs = [];
-  const textGroups = [];
+  const initialChar = cleanTextLine(user?.username ?? user?.displayName ?? 'M', 8);
+  const pendingTextItems = [];
   let clipCounter = 0;
 
   for (const element of blueprint.dynamicElements) {
@@ -5258,35 +5253,59 @@ export async function renderTicketFromBlueprint({
         eventContext,
       });
       if (String(rawValue).trim().length === 0) continue;
-
-      const clipId = `bpclip_${clipCounter++}`;
-      const { clipDef, textNode } = await buildTextOverlayItem(
-        clipId,
-        rawValue,
-        placement,
-        placementOverrides.get(placement) ?? null,
-        imgWidth,
-        imgHeight
+      pendingTextItems.push(
+        buildTextOverlayItem(
+          `bpclip_${clipCounter++}`,
+          rawValue,
+          placement,
+          placementOverrides.get(placement) ?? null,
+          imgWidth,
+          imgHeight
+        )
       );
-      if (clipDef) clipDefs.push(clipDef);
-      textGroups.push(textNode);
     }
   }
 
-  if (textGroups.length > 0) {
+  const [avatarLayers, textOverlays] = await Promise.all([
+    Promise.all(
+      blueprint.avatar.map((av) =>
+        renderClippedAvatarLayer({
+          avatarPlacement: av,
+          imgWidth,
+          imgHeight,
+          avatarBuffer,
+          initialChar,
+        })
+      )
+    ),
+    Promise.all(pendingTextItems),
+  ]);
+
+  const compositeLayers = [...avatarLayers];
+  if (textOverlays.length > 0) {
+    const clipDefs = [];
+    const textNodes = [];
+    for (const item of textOverlays) {
+      if (item.clipDef) clipDefs.push(item.clipDef);
+      textNodes.push(item.textNode);
+    }
     const defsBlock = clipDefs.length > 0 ? `<defs>${clipDefs.join('')}</defs>` : '';
     const overlaySvg = Buffer.from(
       `<svg xmlns="http://www.w3.org/2000/svg" width="${imgWidth}" height="${imgHeight}" viewBox="0 0 ${imgWidth} ${imgHeight}">` +
-        `${defsBlock}${textGroups.join('')}` +
+        `${defsBlock}${textNodes.join('')}` +
         `</svg>`
     );
     compositeLayers.push({ input: overlaySvg, left: 0, top: 0 });
   }
 
-  const outBuffer = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
-    .composite(compositeLayers)
-    .png({ compressionLevel: 9, adaptiveFiltering: true })
-    .toBuffer();
+  const pipeline = sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).composite(compositeLayers);
+  let outBuffer = await pipeline.png({ compressionLevel: 4, adaptiveFiltering: false }).toBuffer();
+  if (outBuffer.length > MAX_DISCORD_SAFE_BYTES) {
+    outBuffer = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
+      .composite(compositeLayers)
+      .png({ compressionLevel: 6, adaptiveFiltering: true })
+      .toBuffer();
+  }
 
   return {
     buffer: outBuffer,
@@ -5434,9 +5453,6 @@ export async function buildRenderedTicketDelivery({
     }),
   };
 }
-
-// Keep alias export only for any helper importing buildEventContext name safely
-export const buildEventContext = buildLegacyEventContext;
 ```
 
 #### `src/services/giveawayScheduler.js`
@@ -6207,6 +6223,23 @@ export function buildSafeReplyPayload({ content, embeds = [], components = [] })
     payload.content = content;
   }
   return payload;
+}
+
+/**
+ * Standard Rose Error embed reply used uniformly across command modules.
+ */
+export function buildErrorEmbed(title, subtitle, prefix) {
+  return buildSafeReplyPayload({
+    embeds: [
+      createUiEmbed({
+        title,
+        subtitle,
+        footerLeft: `Prefix: ${prefix}`,
+        footerRight: BOT_BRAND,
+        color: COLORS.ROSE_ERROR,
+      }),
+    ],
+  });
 }
 ```
 
@@ -7565,7 +7598,7 @@ export function createGiveawayCommands({ giveawayStore, logger = null, nowFn = (
 import crypto from 'node:crypto';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { BOT_BRAND, COLORS } from '../ui/theme.js';
-import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
+import { buildErrorEmbed, buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import {
   buildLotteryConfirmPayload,
   buildLotteryDrawPayload,
@@ -7584,20 +7617,6 @@ import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
 const POSITION_RE = /^\d{1,3}$/;
 const CONFIRM_TTL_MS = 60_000;
 const MAX_PENDING_CONFIRMS = 500;
-
-function buildErrorEmbed(title, subtitle, prefix) {
-  return buildSafeReplyPayload({
-    embeds: [
-      createUiEmbed({
-        title,
-        subtitle,
-        footerLeft: `Prefix: ${prefix}`,
-        footerRight: BOT_BRAND,
-        color: COLORS.ROSE_ERROR,
-      }),
-    ],
-  });
-}
 
 function prunePendingConfirms(pendingConfirms, nowMs) {
   for (const [id, entry] of pendingConfirms) {
@@ -7904,151 +7923,107 @@ export function createLotteryCommands({
     return pos >= 1 && pos <= MAX_LOTTERY_POSITION ? pos : null;
   }
 
-  const draw = {
-    name: 'draw',
-    aliases: [],
-    description: 'Draw a random winner for a lottery position: draw <position>',
-    guildOnly: true,
-    godOnly: false,
-    anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
-    cooldownMs: 2000,
+  function createPositionCommand(isReroll) {
+    const cmdName = isReroll ? 'reroll' : 'draw';
+    return {
+      name: cmdName,
+      aliases: [],
+      description: isReroll
+        ? 'Reroll the winner for a drawn lottery position: reroll <position>'
+        : 'Draw a random winner for a lottery position: draw <position>',
+      guildOnly: true,
+      godOnly: false,
+      anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
+      cooldownMs: 2000,
 
-    async execute({ message, args, prefix, invokedBy, correlationId }) {
-      const position = parsePositionArg(args[0]);
-      if (!position) {
-        await message.reply(
-          buildErrorEmbed(
-            'Invalid Position',
-            `Specify a position between \`1\` and \`${MAX_LOTTERY_POSITION}\`, e.g. \`${prefix}draw 1\`.`,
-            prefix
-          )
+      async execute({ message, args, prefix, invokedBy, correlationId }) {
+        const position = parsePositionArg(args[0]);
+        if (!position) {
+          await message.reply(
+            buildErrorEmbed(
+              'Invalid Position',
+              `Specify a position between \`1\` and \`${MAX_LOTTERY_POSITION}\`, e.g. \`${prefix}${cmdName} 1\`.`,
+              prefix
+            )
+          );
+          return;
+        }
+
+        const res = isReroll
+          ? lotteryStore.rerollPosition({ guildId: message.guildId, position })
+          : lotteryStore.drawPosition({ guildId: message.guildId, position });
+
+        if (!res.ok) {
+          const msgMap = {
+            no_lottery: ['No Lottery Found', `Start a lottery first using \`${prefix}start\`.`],
+            vc_not_set: [
+              'Voice / Stage Channel Not Set',
+              `${isReroll ? 'Rerolling' : 'Drawing'} cannot start until a channel is set. Run \`${prefix}vc set <#voice-or-stage>\` first.`,
+            ],
+            already_drawn: [
+              'Position Already Drawn',
+              `Position #${position} already has winner <@${res.existingWinner?.userId}> (Ticket #${res.existingWinner?.ticketNumber}). Use \`${prefix}reroll ${position}\` instead.`,
+            ],
+            not_drawn: [
+              'Position Not Drawn',
+              `No winner has been drawn for Position #${position} yet. Run \`${prefix}draw ${position}\` first.`,
+            ],
+            no_eligible_tickets: [
+              'No Eligible Tickets',
+              isReroll
+                ? 'There are no remaining eligible ticket holders to reroll to.'
+                : 'There are no remaining unclaimed-win tickets available for this draw.',
+            ],
+          };
+          const [title, subtitle] = msgMap[res.reason] ?? [
+            `${isReroll ? 'Reroll' : 'Draw'} Failed`,
+            `Could not ${cmdName} that position.`,
+          ];
+          await message.reply(buildErrorEmbed(title, subtitle, prefix));
+          return;
+        }
+
+        const { vcChannelId, avatarURL } = await resolveWinnerContext(
+          message.guild,
+          res.winner.userId,
+          res.requiredVcChannelId
         );
-        return;
-      }
-
-      const res = lotteryStore.drawPosition({ guildId: message.guildId, position });
-      if (!res.ok) {
-        const msgMap = {
-          no_lottery: ['No Lottery Found', `Start a lottery first using \`${prefix}start\`.`],
-          vc_not_set: [
-            'Voice / Stage Channel Not Set',
-            `Drawing cannot start until a channel is set. Run \`${prefix}vc set <#voice-or-stage>\` first.`,
-          ],
-          already_drawn: [
-            'Position Already Drawn',
-            `Position #${position} already has winner <@${res.existingWinner?.userId}> (Ticket #${res.existingWinner?.ticketNumber}). Use \`${prefix}reroll ${position}\` instead.`,
-          ],
-          no_eligible_tickets: [
-            'No Eligible Tickets',
-            'There are no remaining unclaimed-win tickets available for this draw.',
-          ],
-        };
-        const [title, subtitle] = msgMap[res.reason] ?? ['Draw Failed', 'Could not draw a winner for that position.'];
-        await message.reply(buildErrorEmbed(title, subtitle, prefix));
-        return;
-      }
-
-      const { vcChannelId, avatarURL } = await resolveWinnerContext(
-        message.guild,
-        res.winner.userId,
-        res.requiredVcChannelId
-      );
-      logger?.info({
-        event: 'lottery_position_drawn',
-        correlationId,
-        guildId: message.guildId,
-        lotteryId: res.lottery.id,
-        position,
-        winnerId: res.winner.userId,
-        ticketNumber: res.winner.ticketNumber,
-        invokedBy,
-      });
-
-      await message.reply(
-        buildLotteryDrawPayload({
+        logger?.info({
+          event: isReroll ? 'lottery_position_rerolled' : 'lottery_position_drawn',
+          correlationId,
+          guildId: message.guildId,
+          lotteryId: res.lottery.id,
           position,
-          winner: res.winner,
-          vcChannelId,
-          avatarURL,
-          timestampMs: nowFn(),
-        })
-      );
-    },
-  };
+          ...(isReroll ? { previousWinnerId: res.previousWinner.userId } : {}),
+          winnerId: res.winner.userId,
+          ticketNumber: res.winner.ticketNumber,
+          invokedBy,
+        });
 
-  const reroll = {
-    name: 'reroll',
-    aliases: [],
-    description: 'Reroll the winner for a drawn lottery position: reroll <position>',
-    guildOnly: true,
-    godOnly: false,
-    anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
-    cooldownMs: 2000,
-
-    async execute({ message, args, prefix, invokedBy, correlationId }) {
-      const position = parsePositionArg(args[0]);
-      if (!position) {
         await message.reply(
-          buildErrorEmbed(
-            'Invalid Position',
-            `Specify a position between \`1\` and \`${MAX_LOTTERY_POSITION}\`, e.g. \`${prefix}reroll 1\`.`,
-            prefix
-          )
+          isReroll
+            ? buildLotteryRerollPayload({
+                position,
+                previousWinner: res.previousWinner,
+                winner: res.winner,
+                vcChannelId,
+                avatarURL,
+                timestampMs: nowFn(),
+              })
+            : buildLotteryDrawPayload({
+                position,
+                winner: res.winner,
+                vcChannelId,
+                avatarURL,
+                timestampMs: nowFn(),
+              })
         );
-        return;
-      }
+      },
+    };
+  }
 
-      const res = lotteryStore.rerollPosition({ guildId: message.guildId, position });
-      if (!res.ok) {
-        const msgMap = {
-          no_lottery: ['No Lottery Found', `Start a lottery first using \`${prefix}start\`.`],
-          vc_not_set: [
-            'Voice / Stage Channel Not Set',
-            `Rerolling cannot start until a channel is set. Run \`${prefix}vc set <#voice-or-stage>\` first.`,
-          ],
-          not_drawn: [
-            'Position Not Drawn',
-            `No winner has been drawn for Position #${position} yet. Run \`${prefix}draw ${position}\` first.`,
-          ],
-          no_eligible_tickets: [
-            'No Eligible Tickets',
-            'There are no remaining eligible ticket holders to reroll to.',
-          ],
-        };
-        const [title, subtitle] = msgMap[res.reason] ?? ['Reroll Failed', 'Could not reroll that position.'];
-        await message.reply(buildErrorEmbed(title, subtitle, prefix));
-        return;
-      }
-
-      const { vcChannelId, avatarURL } = await resolveWinnerContext(
-        message.guild,
-        res.winner.userId,
-        res.requiredVcChannelId
-      );
-      logger?.info({
-        event: 'lottery_position_rerolled',
-        correlationId,
-        guildId: message.guildId,
-        lotteryId: res.lottery.id,
-        position,
-        previousWinnerId: res.previousWinner.userId,
-        winnerId: res.winner.userId,
-        ticketNumber: res.winner.ticketNumber,
-        invokedBy,
-      });
-
-      await message.reply(
-        buildLotteryRerollPayload({
-          position,
-          previousWinner: res.previousWinner,
-          winner: res.winner,
-          vcChannelId,
-          avatarURL,
-          timestampMs: nowFn(),
-        })
-      );
-    },
-  };
+  const draw = createPositionCommand(false);
+  const reroll = createPositionCommand(true);
 
   const list = {
     name: 'list',
@@ -8150,7 +8125,7 @@ export function createLotteryCommands({
 ```javascript
 import { PermissionFlagsBits, AttachmentBuilder, escapeMarkdown } from 'discord.js';
 import { BOT_BRAND, COLORS } from '../ui/theme.js';
-import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
+import { buildErrorEmbed, buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import { formatIstDateTime } from '../utils/istTime.js';
 import { createTicketBlueprintLoader } from '../services/ticketBlueprintRegistry.js';
 import { renderTicketFromBlueprint } from '../services/ticketRenderer.js';
@@ -8159,20 +8134,6 @@ import {
   extractTicketUserProfile,
 } from '../services/ticketDelivery.js';
 import { SNOWFLAKE_RE } from '../utils/validation.js';
-
-function buildErrorEmbed(title, subtitle, prefix) {
-  return buildSafeReplyPayload({
-    embeds: [
-      createUiEmbed({
-        title,
-        subtitle,
-        footerLeft: `Prefix: ${prefix}`,
-        footerRight: BOT_BRAND,
-        color: COLORS.ROSE_ERROR,
-      }),
-    ],
-  });
-}
 
 function formatErrorList(errors) {
   const visible = errors.slice(0, 8).map((err) => `• ${err}`);
@@ -9019,6 +8980,9 @@ export function buildBotExcludedPayload(title, description, prefix) {
 #### `src/utils/validation.js`
 
 ```javascript
+import crypto from 'node:crypto';
+import { sanitizeSecretText } from './logger.js';
+
 export const SNOWFLAKE_RE = /^\d{17,20}$/;
 
 /**
@@ -9062,5 +9026,46 @@ export function sanitizeDiscordCdnUrl(rawUrl) {
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 512) return null;
   return DISCORD_CDN_URL_RE.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Sanitizes secrets and control chars for safe plain text and SVG rendering.
+ * @param {unknown} value
+ * @param {number} [maxLen=256]
+ * @returns {string}
+ */
+export function cleanTextLine(value, maxLen = 256) {
+  return sanitizeSecretText(String(value ?? ''))
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+/**
+ * Computes lowercase SHA-256 hex digest for buffers or UTF-8 strings.
+ * @param {Buffer | Uint8Array | string} data
+ * @param {BufferEncoding} [encoding]
+ * @returns {string}
+ */
+export function sha256Hex(data, encoding) {
+  return encoding ? crypto.createHash('sha256').update(data, encoding).digest('hex') : crypto.createHash('sha256').update(data).digest('hex');
+}
+
+/**
+ * Inserts into a bounded Map evicting oldest entries once maxSize is reached.
+ * @template K, V
+ * @param {Map<K, V>} cache
+ * @param {K} key
+ * @param {V} value
+ * @param {number} maxSize
+ */
+export function boundedCacheSet(cache, key, value, maxSize) {
+  if (cache.has(key)) cache.delete(key);
+  while (cache.size >= maxSize) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  cache.set(key, value);
 }
 ```

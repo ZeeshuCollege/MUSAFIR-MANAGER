@@ -1,3 +1,6 @@
+import crypto from 'node:crypto';
+import { sanitizeSecretText } from './logger.js';
+
 export const SNOWFLAKE_RE = /^\d{17,20}$/;
 
 /**
@@ -41,4 +44,45 @@ export function sanitizeDiscordCdnUrl(rawUrl) {
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 512) return null;
   return DISCORD_CDN_URL_RE.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Sanitizes secrets and control chars for safe plain text and SVG rendering.
+ * @param {unknown} value
+ * @param {number} [maxLen=256]
+ * @returns {string}
+ */
+export function cleanTextLine(value, maxLen = 256) {
+  return sanitizeSecretText(String(value ?? ''))
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+/**
+ * Computes lowercase SHA-256 hex digest for buffers or UTF-8 strings.
+ * @param {Buffer | Uint8Array | string} data
+ * @param {BufferEncoding} [encoding]
+ * @returns {string}
+ */
+export function sha256Hex(data, encoding) {
+  return encoding ? crypto.createHash('sha256').update(data, encoding).digest('hex') : crypto.createHash('sha256').update(data).digest('hex');
+}
+
+/**
+ * Inserts into a bounded Map evicting oldest entries once maxSize is reached.
+ * @template K, V
+ * @param {Map<K, V>} cache
+ * @param {K} key
+ * @param {V} value
+ * @param {number} maxSize
+ */
+export function boundedCacheSet(cache, key, value, maxSize) {
+  if (cache.has(key)) cache.delete(key);
+  while (cache.size >= maxSize) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  cache.set(key, value);
 }

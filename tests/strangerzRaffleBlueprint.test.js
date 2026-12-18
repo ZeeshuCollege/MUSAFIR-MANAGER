@@ -73,6 +73,7 @@ test('global ticket_blueprint.png renders cleanly at 2172x724 with zero white pa
     .png()
     .toBuffer();
 
+  const t0 = performance.now();
   const rendered = await renderTicketFromBlueprint({
     blueprint: valRes.blueprint,
     imageBuffer: valRes.imageBuffer,
@@ -86,6 +87,8 @@ test('global ticket_blueprint.png renders cleanly at 2172x724 with zero white pa
     claimedAtMs: Date.UTC(2026, 11, 17, 7, 15, 0),
     fetchImpl: async () => new Response(avatarPng, { status: 200, headers: { 'content-type': 'image/png' } }),
   });
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 1500, `Expected ticket generation < 1500ms, got ${elapsedMs.toFixed(1)}ms`);
 
   const outMeta = await sharp(rendered.buffer).metadata();
   assert.equal(outMeta.format, 'png');

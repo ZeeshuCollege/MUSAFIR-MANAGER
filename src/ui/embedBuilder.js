@@ -134,3 +134,20 @@ export function buildSafeReplyPayload({ content, embeds = [], components = [] })
   }
   return payload;
 }
+
+/**
+ * Standard Rose Error embed reply used uniformly across command modules.
+ */
+export function buildErrorEmbed(title, subtitle, prefix) {
+  return buildSafeReplyPayload({
+    embeds: [
+      createUiEmbed({
+        title,
+        subtitle,
+        footerLeft: `Prefix: ${prefix}`,
+        footerRight: BOT_BRAND,
+        color: COLORS.ROSE_ERROR,
+      }),
+    ],
+  });
+}

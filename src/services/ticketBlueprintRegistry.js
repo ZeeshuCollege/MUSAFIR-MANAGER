@@ -1,9 +1,8 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { sanitizeSecretText } from '../utils/logger.js';
+import { boundedCacheSet, cleanTextLine, sha256Hex } from '../utils/validation.js';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const DEFAULT_TICKET_BLUEPRINT_DIR = path.join(PROJECT_ROOT, 'assets', 'ticket-blueprint');
@@ -101,6 +100,8 @@ const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 25_000_000;
 const MAX_TEXT_ELEMENTS = 40;
 const MAX_PLACEMENTS_PER_ELEMENT = 10;
+const MAX_SNAPSHOT_CACHE = 16;
+const snapshotValidationCache = new Map();
 
 function hasForbiddenKeys(value, depth = 0) {
   if (depth > 8 || value === null || typeof value !== 'object') return false;
@@ -116,10 +117,6 @@ function hasForbiddenKeys(value, depth = 0) {
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function sanitizeCleanString(value, maxLen = 256) {
-  return sanitizeSecretText(String(value ?? '')).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
 }
 
 function checkPct(value, label, errors, { min = 0, max = 100, exclusiveMin = false } = {}) {
@@ -428,7 +425,7 @@ function validateAndNormalizeEventConfig(rawEvent, errors) {
       errors.push(`"event.${field}" must be a string.`);
       continue;
     }
-    normalized[field] = sanitizeCleanString(rawVal, 256);
+    normalized[field] = cleanTextLine(rawVal, 256);
   }
 
   if (normalized.date && !normalized.displayDate) normalized.displayDate = normalized.date;
@@ -450,7 +447,7 @@ function validateAndNormalizeEventConfig(rawEvent, errors) {
           errors.push(`"event.customFields.${k}" must be a string.`);
           continue;
         }
-        customFields[k] = sanitizeCleanString(v, 256);
+        customFields[k] = cleanTextLine(v, 256);
       }
     }
   }
@@ -764,7 +761,7 @@ export async function validateDetailsAndImageBuffer({
       }
       seenIds.add(elId);
 
-      const label = typeof rawEl.label === 'string' ? sanitizeCleanString(rawEl.label, 160) : '';
+      const label = typeof rawEl.label === 'string' ? cleanTextLine(rawEl.label, 160) : '';
       if (!label) {
         errors.push(`"${ctx}.label" must describe the text element.`);
       }
@@ -807,7 +804,7 @@ export async function validateDetailsAndImageBuffer({
         }
       } else if (classification === 'MANUAL_DYNAMIC') {
         const rawManual = rawEl.text ?? rawEl.value;
-        manualText = typeof rawManual === 'string' ? sanitizeCleanString(rawManual, 256) : '';
+        manualText = typeof rawManual === 'string' ? cleanTextLine(rawManual, 256) : '';
         if (!manualText) {
           errors.push(`"${ctx}" (MANUAL_DYNAMIC) requires explicit configured "text".`);
         }
@@ -894,8 +891,8 @@ export async function validateDetailsAndImageBuffer({
     }
   }
 
-  const imageSha256 = crypto.createHash('sha256').update(imageBuffer).digest('hex');
-  const detailsSha256 = crypto.createHash('sha256').update(detailsJson, 'utf8').digest('hex');
+  const imageSha256 = sha256Hex(imageBuffer);
+  const detailsSha256 = sha256Hex(detailsJson, 'utf8');
 
   return {
     ok: true,
@@ -926,8 +923,8 @@ export async function validateBlueprintSnapshot(snapshot) {
     return { ok: false, errors: ['Ticket blueprint snapshot is missing or incomplete.'] };
   }
 
-  const actualImgSha = crypto.createHash('sha256').update(snapshot.imagePng).digest('hex');
-  const actualDetailsSha = crypto.createHash('sha256').update(snapshot.detailsJson, 'utf8').digest('hex');
+  const actualImgSha = sha256Hex(snapshot.imagePng);
+  const actualDetailsSha = sha256Hex(snapshot.detailsJson, 'utf8');
   if (snapshot.imageSha256 && snapshot.imageSha256 !== actualImgSha) {
     return { ok: false, errors: ['Ticket blueprint snapshot PNG integrity check (SHA-256) failed.'] };
   }
@@ -935,13 +932,21 @@ export async function validateBlueprintSnapshot(snapshot) {
     return { ok: false, errors: ['Ticket blueprint snapshot JSON integrity check (SHA-256) failed.'] };
   }
 
-  return validateDetailsAndImageBuffer({
+  const cacheKey = `${actualImgSha}:${actualDetailsSha}`;
+  const cached = snapshotValidationCache.get(cacheKey);
+  if (cached) return cached;
+
+  const validated = await validateDetailsAndImageBuffer({
     imageBuffer: snapshot.imagePng,
     detailsJson: snapshot.detailsJson,
     imageFilename: TICKET_IMAGE_FILENAME,
     allowLegacyCleanup: true,
     verifyCleanAreas: false,
   });
+  if (validated.ok) {
+    boundedCacheSet(snapshotValidationCache, cacheKey, validated, MAX_SNAPSHOT_CACHE);
+  }
+  return validated;
 }
 
 /**
@@ -1200,6 +1205,3 @@ export function createTicketBlueprintLoader({
     validateLegacyBlueprint,
   });
 }
-
-// Re-export under previous factory name alias for minimal churn if referenced in utilities
-export const createBlueprintRegistry = createTicketBlueprintLoader;

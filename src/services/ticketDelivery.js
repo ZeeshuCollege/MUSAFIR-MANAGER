@@ -132,6 +132,3 @@ export async function buildRenderedTicketDelivery({
     }),
   };
 }
-
-// Keep alias export only for any helper importing buildEventContext name safely
-export const buildEventContext = buildLegacyEventContext;

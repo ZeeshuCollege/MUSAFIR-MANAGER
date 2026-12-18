@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { BOT_BRAND, COLORS } from '../ui/theme.js';
-import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
+import { buildErrorEmbed, buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import {
   buildLotteryConfirmPayload,
   buildLotteryDrawPayload,
@@ -20,20 +20,6 @@ import { sanitizeDiscordCdnUrl } from '../utils/validation.js';
 const POSITION_RE = /^\d{1,3}$/;
 const CONFIRM_TTL_MS = 60_000;
 const MAX_PENDING_CONFIRMS = 500;
-
-function buildErrorEmbed(title, subtitle, prefix) {
-  return buildSafeReplyPayload({
-    embeds: [
-      createUiEmbed({
-        title,
-        subtitle,
-        footerLeft: `Prefix: ${prefix}`,
-        footerRight: BOT_BRAND,
-        color: COLORS.ROSE_ERROR,
-      }),
-    ],
-  });
-}
 
 function prunePendingConfirms(pendingConfirms, nowMs) {
   for (const [id, entry] of pendingConfirms) {
@@ -340,151 +326,107 @@ export function createLotteryCommands({
     return pos >= 1 && pos <= MAX_LOTTERY_POSITION ? pos : null;
   }
 
-  const draw = {
-    name: 'draw',
-    aliases: [],
-    description: 'Draw a random winner for a lottery position: draw <position>',
-    guildOnly: true,
-    godOnly: false,
-    anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
-    cooldownMs: 2000,
+  function createPositionCommand(isReroll) {
+    const cmdName = isReroll ? 'reroll' : 'draw';
+    return {
+      name: cmdName,
+      aliases: [],
+      description: isReroll
+        ? 'Reroll the winner for a drawn lottery position: reroll <position>'
+        : 'Draw a random winner for a lottery position: draw <position>',
+      guildOnly: true,
+      godOnly: false,
+      anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
+      cooldownMs: 2000,
 
-    async execute({ message, args, prefix, invokedBy, correlationId }) {
-      const position = parsePositionArg(args[0]);
-      if (!position) {
-        await message.reply(
-          buildErrorEmbed(
-            'Invalid Position',
-            `Specify a position between \`1\` and \`${MAX_LOTTERY_POSITION}\`, e.g. \`${prefix}draw 1\`.`,
-            prefix
-          )
+      async execute({ message, args, prefix, invokedBy, correlationId }) {
+        const position = parsePositionArg(args[0]);
+        if (!position) {
+          await message.reply(
+            buildErrorEmbed(
+              'Invalid Position',
+              `Specify a position between \`1\` and \`${MAX_LOTTERY_POSITION}\`, e.g. \`${prefix}${cmdName} 1\`.`,
+              prefix
+            )
+          );
+          return;
+        }
+
+        const res = isReroll
+          ? lotteryStore.rerollPosition({ guildId: message.guildId, position })
+          : lotteryStore.drawPosition({ guildId: message.guildId, position });
+
+        if (!res.ok) {
+          const msgMap = {
+            no_lottery: ['No Lottery Found', `Start a lottery first using \`${prefix}start\`.`],
+            vc_not_set: [
+              'Voice / Stage Channel Not Set',
+              `${isReroll ? 'Rerolling' : 'Drawing'} cannot start until a channel is set. Run \`${prefix}vc set <#voice-or-stage>\` first.`,
+            ],
+            already_drawn: [
+              'Position Already Drawn',
+              `Position #${position} already has winner <@${res.existingWinner?.userId}> (Ticket #${res.existingWinner?.ticketNumber}). Use \`${prefix}reroll ${position}\` instead.`,
+            ],
+            not_drawn: [
+              'Position Not Drawn',
+              `No winner has been drawn for Position #${position} yet. Run \`${prefix}draw ${position}\` first.`,
+            ],
+            no_eligible_tickets: [
+              'No Eligible Tickets',
+              isReroll
+                ? 'There are no remaining eligible ticket holders to reroll to.'
+                : 'There are no remaining unclaimed-win tickets available for this draw.',
+            ],
+          };
+          const [title, subtitle] = msgMap[res.reason] ?? [
+            `${isReroll ? 'Reroll' : 'Draw'} Failed`,
+            `Could not ${cmdName} that position.`,
+          ];
+          await message.reply(buildErrorEmbed(title, subtitle, prefix));
+          return;
+        }
+
+        const { vcChannelId, avatarURL } = await resolveWinnerContext(
+          message.guild,
+          res.winner.userId,
+          res.requiredVcChannelId
         );
-        return;
-      }
-
-      const res = lotteryStore.drawPosition({ guildId: message.guildId, position });
-      if (!res.ok) {
-        const msgMap = {
-          no_lottery: ['No Lottery Found', `Start a lottery first using \`${prefix}start\`.`],
-          vc_not_set: [
-            'Voice / Stage Channel Not Set',
-            `Drawing cannot start until a channel is set. Run \`${prefix}vc set <#voice-or-stage>\` first.`,
-          ],
-          already_drawn: [
-            'Position Already Drawn',
-            `Position #${position} already has winner <@${res.existingWinner?.userId}> (Ticket #${res.existingWinner?.ticketNumber}). Use \`${prefix}reroll ${position}\` instead.`,
-          ],
-          no_eligible_tickets: [
-            'No Eligible Tickets',
-            'There are no remaining unclaimed-win tickets available for this draw.',
-          ],
-        };
-        const [title, subtitle] = msgMap[res.reason] ?? ['Draw Failed', 'Could not draw a winner for that position.'];
-        await message.reply(buildErrorEmbed(title, subtitle, prefix));
-        return;
-      }
-
-      const { vcChannelId, avatarURL } = await resolveWinnerContext(
-        message.guild,
-        res.winner.userId,
-        res.requiredVcChannelId
-      );
-      logger?.info({
-        event: 'lottery_position_drawn',
-        correlationId,
-        guildId: message.guildId,
-        lotteryId: res.lottery.id,
-        position,
-        winnerId: res.winner.userId,
-        ticketNumber: res.winner.ticketNumber,
-        invokedBy,
-      });
-
-      await message.reply(
-        buildLotteryDrawPayload({
+        logger?.info({
+          event: isReroll ? 'lottery_position_rerolled' : 'lottery_position_drawn',
+          correlationId,
+          guildId: message.guildId,
+          lotteryId: res.lottery.id,
           position,
-          winner: res.winner,
-          vcChannelId,
-          avatarURL,
-          timestampMs: nowFn(),
-        })
-      );
-    },
-  };
+          ...(isReroll ? { previousWinnerId: res.previousWinner.userId } : {}),
+          winnerId: res.winner.userId,
+          ticketNumber: res.winner.ticketNumber,
+          invokedBy,
+        });
 
-  const reroll = {
-    name: 'reroll',
-    aliases: [],
-    description: 'Reroll the winner for a drawn lottery position: reroll <position>',
-    guildOnly: true,
-    godOnly: false,
-    anyPermissions: [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageEvents],
-    cooldownMs: 2000,
-
-    async execute({ message, args, prefix, invokedBy, correlationId }) {
-      const position = parsePositionArg(args[0]);
-      if (!position) {
         await message.reply(
-          buildErrorEmbed(
-            'Invalid Position',
-            `Specify a position between \`1\` and \`${MAX_LOTTERY_POSITION}\`, e.g. \`${prefix}reroll 1\`.`,
-            prefix
-          )
+          isReroll
+            ? buildLotteryRerollPayload({
+                position,
+                previousWinner: res.previousWinner,
+                winner: res.winner,
+                vcChannelId,
+                avatarURL,
+                timestampMs: nowFn(),
+              })
+            : buildLotteryDrawPayload({
+                position,
+                winner: res.winner,
+                vcChannelId,
+                avatarURL,
+                timestampMs: nowFn(),
+              })
         );
-        return;
-      }
+      },
+    };
+  }
 
-      const res = lotteryStore.rerollPosition({ guildId: message.guildId, position });
-      if (!res.ok) {
-        const msgMap = {
-          no_lottery: ['No Lottery Found', `Start a lottery first using \`${prefix}start\`.`],
-          vc_not_set: [
-            'Voice / Stage Channel Not Set',
-            `Rerolling cannot start until a channel is set. Run \`${prefix}vc set <#voice-or-stage>\` first.`,
-          ],
-          not_drawn: [
-            'Position Not Drawn',
-            `No winner has been drawn for Position #${position} yet. Run \`${prefix}draw ${position}\` first.`,
-          ],
-          no_eligible_tickets: [
-            'No Eligible Tickets',
-            'There are no remaining eligible ticket holders to reroll to.',
-          ],
-        };
-        const [title, subtitle] = msgMap[res.reason] ?? ['Reroll Failed', 'Could not reroll that position.'];
-        await message.reply(buildErrorEmbed(title, subtitle, prefix));
-        return;
-      }
-
-      const { vcChannelId, avatarURL } = await resolveWinnerContext(
-        message.guild,
-        res.winner.userId,
-        res.requiredVcChannelId
-      );
-      logger?.info({
-        event: 'lottery_position_rerolled',
-        correlationId,
-        guildId: message.guildId,
-        lotteryId: res.lottery.id,
-        position,
-        previousWinnerId: res.previousWinner.userId,
-        winnerId: res.winner.userId,
-        ticketNumber: res.winner.ticketNumber,
-        invokedBy,
-      });
-
-      await message.reply(
-        buildLotteryRerollPayload({
-          position,
-          previousWinner: res.previousWinner,
-          winner: res.winner,
-          vcChannelId,
-          avatarURL,
-          timestampMs: nowFn(),
-        })
-      );
-    },
-  };
+  const draw = createPositionCommand(false);
+  const reroll = createPositionCommand(true);
 
   const list = {
     name: 'list',

@@ -1,6 +1,6 @@
 import { PermissionFlagsBits, AttachmentBuilder, escapeMarkdown } from 'discord.js';
 import { BOT_BRAND, COLORS } from '../ui/theme.js';
-import { buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
+import { buildErrorEmbed, buildSafeReplyPayload, createUiEmbed } from '../ui/embedBuilder.js';
 import { formatIstDateTime } from '../utils/istTime.js';
 import { createTicketBlueprintLoader } from '../services/ticketBlueprintRegistry.js';
 import { renderTicketFromBlueprint } from '../services/ticketRenderer.js';
@@ -9,20 +9,6 @@ import {
   extractTicketUserProfile,
 } from '../services/ticketDelivery.js';
 import { SNOWFLAKE_RE } from '../utils/validation.js';
-
-function buildErrorEmbed(title, subtitle, prefix) {
-  return buildSafeReplyPayload({
-    embeds: [
-      createUiEmbed({
-        title,
-        subtitle,
-        footerLeft: `Prefix: ${prefix}`,
-        footerRight: BOT_BRAND,
-        color: COLORS.ROSE_ERROR,
-      }),
-    ],
-  });
-}
 
 function formatErrorList(errors) {
   const visible = errors.slice(0, 8).map((err) => `• ${err}`);
