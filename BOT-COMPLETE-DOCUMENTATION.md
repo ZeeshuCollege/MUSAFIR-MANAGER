@@ -64,7 +64,7 @@ MUSAFIR EVENT MANAGER is a prefix-driven Discord Event & Community Management bo
 |---|---|---|---|---|
 | `,start` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `3s` | Validates `assets/ticket-blueprint/ticket_blueprint.png` + `details.json` (`schemaVersion: 2`, dimensions, `0..100%` bounds, event fields, `BAKED` non-overlap), asks single-use actor-bound `Yes`/`No` confirmation, atomically captures immutable PNG BLOB + `details.json` + SHA-256 hashes in `guild_lottery_ticket_blueprints`, starts active lottery (`<= 1` active per guild), and **clears any prior VC requirement** | [lottery.js](src/commands/lottery.js), [lotteryConfirmHandler.js](src/interactions/lotteryConfirmHandler.js) |
 | `,vc set <#voice-or-stage\|id>` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `2s` | Verifies target channel is a Voice or Stage channel inside the guild and binds it to the current lottery; rejects if no lottery exists yet | [vc.js](src/commands/vc.js), [lotteryStore.js](src/db/lotteryStore.js) |
-| `,claim` | Guild-only, All users | `3s` | Allocates unique sequential ticket `#` atomically (`BEGIN IMMEDIATE`), retrieves the lottery's immutable SQLite blueprint snapshot (or historical pre-migration legacy blueprint only if exact legacy asset exists; zero generic fallback), renders personalized PNG ticket, delivers via **DM** or **`PrivateThread` (`invitable: false`)**, reacts `✅`, and rolls back ticket row if both fail | [lottery.js](src/commands/lottery.js), [ticketDelivery.js](src/services/ticketDelivery.js) |
+| `,claim` | Guild-only, All users | `3s` | Allocates unique sequential ticket `#` atomically (`BEGIN IMMEDIATE`), pre-opens DM channel concurrently with snapshot validation & fast RGB PNG rendering, delivers via **DM** or **`PrivateThread` (`invitable: false`)**, reacts `✅` on first claim (duplicate claims do NOT react and instead reply-ping the user cleanly), and rolls back ticket row if both fail | [lottery.js](src/commands/lottery.js), [ticketDelivery.js](src/services/ticketDelivery.js) |
 | `,reminder` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `5s` | **Blocked until `,vc set` is configured**; asks `Yes`/`No` confirmation first, then sends paced DM reminders (`100ms` spacing, max `500` recipients) with VC/Stage mention & `Join Stage / VC` button, reporting `Delivered` vs `Closed / Failed DMs` | [lottery.js](src/commands/lottery.js), [lotteryConfirmHandler.js](src/interactions/lotteryConfirmHandler.js) |
 | `,draw <position>` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `2s` | **Blocked until `,vc set` is configured**; picks 1 unique unclaimed-win ticket using `crypto.randomInt`, evaluates live voice presence against the configured VC/Stage (`is in <#ch>` vs `is not in VC / Stage`), and renders winner embed + avatar thumbnail | [lottery.js](src/commands/lottery.js), [lotteryView.js](src/ui/lotteryView.js) |
 | `,reroll <position>` | Guild-only, `ManageGuild` or `ManageEvents` or `GOD_IDS` | `2s` | **Blocked until `,vc set` is configured**; replaces an already-drawn position with an eligible remaining ticket holder via `crypto.randomInt`, showing previous & new winner + VC status | [lottery.js](src/commands/lottery.js) |
@@ -2731,7 +2731,7 @@ export function createGiveawayStore(db, { nowFn = () => Date.now() } = {}) {
 
 ```javascript
 import crypto from 'node:crypto';
-import { assertSnowflake, clampInt, sha256Hex } from '../utils/validation.js';
+import { assertSnowflake, boundedCacheSet, clampInt, sha256Hex } from '../utils/validation.js';
 import { drawCsprngWinners } from './giveawayStore.js';
 
 export const MAX_LOTTERY_POSITION = 50;
@@ -2931,6 +2931,8 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
     }
   }
 
+  const snapshotCache = new Map();
+
   return Object.freeze({
     getActiveLottery(guildId) {
       const gId = assertSnowflake(guildId, 'guildId');
@@ -3019,18 +3021,25 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
     getLotteryBlueprintSnapshot(lotteryId, guildId = null) {
       const id = String(lotteryId ?? '').trim();
       if (!id) return null;
-      const row = guildId
-        ? getSnapshotForGuildStmt.get(id, assertSnowflake(guildId, 'guildId'))
+      const gId = guildId ? assertSnowflake(guildId, 'guildId') : null;
+      const cacheKey = `${id}:${gId ?? '*'}`;
+      const cached = snapshotCache.get(cacheKey);
+      if (cached) return cached;
+
+      const row = gId
+        ? getSnapshotForGuildStmt.get(id, gId)
         : getSnapshotStmt.get(id);
       if (!row) return null;
-      return {
+      const entry = Object.freeze({
         lotteryId: row.lottery_id,
         imagePng: Buffer.from(row.image_png),
         detailsJson: row.details_json,
         imageSha256: row.image_sha256,
         detailsSha256: row.details_sha256,
         createdAtMs: Number(row.created_at_ms),
-      };
+      });
+      boundedCacheSet(snapshotCache, cacheKey, entry, 4);
+      return entry;
     },
 
     setEventMetadata({ guildId, eventMeta }) {
@@ -4511,11 +4520,14 @@ import { boundedCacheSet, cleanTextLine, sanitizeDiscordCdnUrl, sha256Hex } from
 
 const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 25_000_000;
-const AVATAR_TIMEOUT_MS = 5000;
+const AVATAR_TIMEOUT_MS = 1500;
+const AVATAR_CACHE_TTL_MS = 5 * 60_000;
 const MAX_DISCORD_SAFE_BYTES = 7_500_000;
 const cleanedBgCache = new Map();
+const rawBgCache = new Map();
 const textFitCache = new Map();
 const avatarMaskCache = new Map();
+const avatarFetchCache = new Map();
 
 function escapeXml(text) {
   return String(text ?? '')
@@ -4562,6 +4574,14 @@ async function fetchSafeAvatarBuffer(rawAvatarUrl, fetchImpl) {
   const safeUrl = sanitizeDiscordCdnUrl(rawAvatarUrl);
   if (!safeUrl || typeof fetchImpl !== 'function') return null;
 
+  const isGlobalFetch = fetchImpl === globalThis.fetch;
+  if (isGlobalFetch) {
+    const cached = avatarFetchCache.get(safeUrl);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.buffer;
+    }
+  }
+
   try {
     const response = await fetchImpl(safeUrl, {
       method: 'GET',
@@ -4576,10 +4596,44 @@ async function fetchSafeAvatarBuffer(rawAvatarUrl, fetchImpl) {
     if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_AVATAR_BYTES) {
       return null;
     }
-    return Buffer.from(arrayBuffer);
+    const buf = Buffer.from(arrayBuffer);
+    if (isGlobalFetch) {
+      boundedCacheSet(avatarFetchCache, safeUrl, { buffer: buf, expiresAt: Date.now() + AVATAR_CACHE_TTL_MS }, 128);
+    }
+    return buf;
   } catch {
     return null;
   }
+}
+
+async function getDecodedBackground(bgBuffer) {
+  const bgHash = sha256Hex(bgBuffer);
+  const cached = rawBgCache.get(bgHash);
+  if (cached) return { bgHash, ...cached };
+
+  const { data, info } = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  // Detect whether background is fully opaque so final output can omit redundant 4th alpha channel
+  let isOpaque = true;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] !== 255) {
+      isOpaque = false;
+      break;
+    }
+  }
+
+  const entry = {
+    rawBuffer: data,
+    width: info.width,
+    height: info.height,
+    channels: info.channels,
+    isOpaque,
+  };
+  boundedCacheSet(rawBgCache, bgHash, entry, 4);
+  return { bgHash, ...entry };
 }
 
 /**
@@ -5192,13 +5246,13 @@ export async function renderTicketFromBlueprint({
     ? imageBuffer
     : await fs.readFile(blueprint.imagePath);
 
-  const [bgMeta, avatarBuffer] = await Promise.all([
-    sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata(),
+  const [decodedBg, avatarBuffer] = await Promise.all([
+    getDecodedBackground(bgBuffer),
     fetchSafeAvatarBuffer(user?.avatarURL, fetchImpl),
   ]);
 
-  const imgWidth = bgMeta.width;
-  const imgHeight = bgMeta.height;
+  const imgWidth = decodedBg.width;
+  const imgHeight = decodedBg.height;
   if (imgWidth !== blueprint.dimensions.width || imgHeight !== blueprint.dimensions.height) {
     throw new Error(
       `Blueprint image dimensions (${imgWidth}x${imgHeight}) do not match configured dimensions (${blueprint.dimensions.width}x${blueprint.dimensions.height}).`
@@ -5206,6 +5260,7 @@ export async function renderTicketFromBlueprint({
   }
 
   let placementOverrides = new Map();
+  let useDecodedRaw = true;
   const hasAnyPlaceholder = blueprint.dynamicElements.some((el) =>
     el.placements.some((p) => Boolean(p.placeholderText))
   );
@@ -5214,7 +5269,6 @@ export async function renderTicketFromBlueprint({
     blueprint.placeholderCleanup?.enabled === true &&
     blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup'
   ) {
-    const bgHash = sha256Hex(bgBuffer);
     const boxesHash = sha256Hex(
       JSON.stringify(
         blueprint.dynamicElements.map((el) =>
@@ -5222,7 +5276,7 @@ export async function renderTicketFromBlueprint({
         )
       )
     ).slice(0, 16);
-    const cacheKey = `${blueprint.id}:${bgHash}:${boxesHash}:${blueprint.placeholderCleanup.failIfUnidentified !== false}`;
+    const cacheKey = `${blueprint.id}:${decodedBg.bgHash}:${boxesHash}:${blueprint.placeholderCleanup.failIfUnidentified !== false}`;
     let cached = cleanedBgCache.get(cacheKey);
     if (!cached) {
       cached = await cleanPlaceholderGlyphsInMemory(
@@ -5236,6 +5290,7 @@ export async function renderTicketFromBlueprint({
     }
     bgBuffer = cached.cleanedBuffer;
     placementOverrides = cached.placementOverrides;
+    useDecodedRaw = false;
   }
 
   const initialChar = cleanTextLine(user?.username ?? user?.displayName ?? 'M', 8);
@@ -5298,12 +5353,22 @@ export async function renderTicketFromBlueprint({
     compositeLayers.push({ input: overlaySvg, left: 0, top: 0 });
   }
 
-  const pipeline = sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).composite(compositeLayers);
-  let outBuffer = await pipeline.png({ compressionLevel: 4, adaptiveFiltering: false }).toBuffer();
+  const buildBaseSharp = () => {
+    const base = useDecodedRaw
+      ? sharp(decodedBg.rawBuffer, {
+          raw: { width: imgWidth, height: imgHeight, channels: decodedBg.channels },
+        })
+      : sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS });
+    const composited = base.composite(compositeLayers);
+    return decodedBg.isOpaque ? composited.removeAlpha() : composited;
+  };
+
+  let outBuffer = await buildBaseSharp()
+    .png({ compressionLevel: 5, adaptiveFiltering: true })
+    .toBuffer();
   if (outBuffer.length > MAX_DISCORD_SAFE_BYTES) {
-    outBuffer = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
-      .composite(compositeLayers)
-      .png({ compressionLevel: 6, adaptiveFiltering: true })
+    outBuffer = await buildBaseSharp()
+      .png({ compressionLevel: 7, adaptiveFiltering: true })
       .toBuffer();
   }
 
@@ -7778,21 +7843,22 @@ export function createLotteryCommands({
 
       if (claimRes.alreadyClaimed) {
         if (claimRes.ticket.deliveryMethod !== 'pending') {
-          await message.react('✅').catch(() => {});
-          await message.reply(
-            buildSafeReplyPayload({
-              embeds: [
-                createUiEmbed({
-                  title: 'Ticket Already Claimed',
-                  subtitle:
-                    'You have already claimed your ticket for this lottery. Check your DMs or private ticket thread.',
-                  footerLeft: `Prefix: ${prefix}`,
-                  footerRight: BOT_BRAND,
-                  color: COLORS.ROSE_PURPLE,
-                }),
-              ],
-            })
-          );
+          await message.reply({
+            embeds: [
+              createUiEmbed({
+                title: 'Ticket Already Claimed',
+                subtitle: `<@${message.author.id}>, you have already claimed your ticket for this lottery! Check your DMs or private ticket thread.`,
+                footerLeft: `Prefix: ${prefix}`,
+                footerRight: BOT_BRAND,
+                color: COLORS.ROSE_PURPLE,
+              }),
+            ],
+            allowedMentions: {
+              parse: [],
+              users: [message.author.id],
+              repliedUser: true,
+            },
+          });
           return;
         }
       }
@@ -7800,16 +7866,21 @@ export function createLotteryCommands({
       const { lottery, ticket } = claimRes;
       const snapshot = lotteryStore.getLotteryBlueprintSnapshot(lottery.id, message.guildId);
       const userProfile = extractTicketUserProfile({ author: message.author, member: message.member });
-      const deliveryRes = await buildRenderedTicketDelivery({
-        lottery,
-        snapshot,
-        blueprintLoader: activeLoader,
-        guild: message.guild,
-        user: userProfile,
-        ticketNumber: ticket.ticketNumber,
-        claimedAtMs: ticket.claimedAtMs,
-        renderOptions,
-      });
+      const [dmChannel, deliveryRes] = await Promise.all([
+        typeof message.author?.createDM === 'function'
+          ? message.author.createDM().catch(() => null)
+          : Promise.resolve(null),
+        buildRenderedTicketDelivery({
+          lottery,
+          snapshot,
+          blueprintLoader: activeLoader,
+          guild: message.guild,
+          user: userProfile,
+          ticketNumber: ticket.ticketNumber,
+          claimedAtMs: ticket.claimedAtMs,
+          renderOptions,
+        }),
+      ]);
 
       if (!deliveryRes.ok) {
         if (!claimRes.alreadyClaimed) {
@@ -7841,7 +7912,11 @@ export function createLotteryCommands({
       let threadId = null;
 
       try {
-        await message.author.send(ticketPayload);
+        if (dmChannel && typeof dmChannel.send === 'function') {
+          await dmChannel.send(ticketPayload);
+        } else {
+          await message.author.send(ticketPayload);
+        }
         deliveredVia = 'dm';
       } catch {
         // Fallback: create a strictly private thread under the lottery channel for bot + user only

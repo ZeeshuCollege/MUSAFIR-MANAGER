@@ -395,6 +395,7 @@ test('ticketRenderer enforces BAKED preservation, fails closed on unidentified p
     // BAKED pixel at x=40%, y=15% (384, 48) stays untouched
     const { data: bakedPixel } = await sharp(r1.buffer)
       .extract({ left: 384, top: 48, width: 1, height: 1 })
+      .ensureAlpha()
       .raw()
       .toBuffer({ resolveWithObject: true });
     assert.deepEqual([...bakedPixel], [21, 37, 53, 255]);

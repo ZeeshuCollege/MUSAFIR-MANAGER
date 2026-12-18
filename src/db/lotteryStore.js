@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { assertSnowflake, clampInt, sha256Hex } from '../utils/validation.js';
+import { assertSnowflake, boundedCacheSet, clampInt, sha256Hex } from '../utils/validation.js';
 import { drawCsprngWinners } from './giveawayStore.js';
 
 export const MAX_LOTTERY_POSITION = 50;
@@ -199,6 +199,8 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
     }
   }
 
+  const snapshotCache = new Map();
+
   return Object.freeze({
     getActiveLottery(guildId) {
       const gId = assertSnowflake(guildId, 'guildId');
@@ -287,18 +289,25 @@ export function createLotteryStore(db, { nowFn = () => Date.now() } = {}) {
     getLotteryBlueprintSnapshot(lotteryId, guildId = null) {
       const id = String(lotteryId ?? '').trim();
       if (!id) return null;
-      const row = guildId
-        ? getSnapshotForGuildStmt.get(id, assertSnowflake(guildId, 'guildId'))
+      const gId = guildId ? assertSnowflake(guildId, 'guildId') : null;
+      const cacheKey = `${id}:${gId ?? '*'}`;
+      const cached = snapshotCache.get(cacheKey);
+      if (cached) return cached;
+
+      const row = gId
+        ? getSnapshotForGuildStmt.get(id, gId)
         : getSnapshotStmt.get(id);
       if (!row) return null;
-      return {
+      const entry = Object.freeze({
         lotteryId: row.lottery_id,
         imagePng: Buffer.from(row.image_png),
         detailsJson: row.details_json,
         imageSha256: row.image_sha256,
         detailsSha256: row.details_sha256,
         createdAtMs: Number(row.created_at_ms),
-      };
+      });
+      boundedCacheSet(snapshotCache, cacheKey, entry, 4);
+      return entry;
     },
 
     setEventMetadata({ guildId, eventMeta }) {

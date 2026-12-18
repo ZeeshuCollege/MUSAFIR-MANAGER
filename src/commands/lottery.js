@@ -181,21 +181,22 @@ export function createLotteryCommands({
 
       if (claimRes.alreadyClaimed) {
         if (claimRes.ticket.deliveryMethod !== 'pending') {
-          await message.react('✅').catch(() => {});
-          await message.reply(
-            buildSafeReplyPayload({
-              embeds: [
-                createUiEmbed({
-                  title: 'Ticket Already Claimed',
-                  subtitle:
-                    'You have already claimed your ticket for this lottery. Check your DMs or private ticket thread.',
-                  footerLeft: `Prefix: ${prefix}`,
-                  footerRight: BOT_BRAND,
-                  color: COLORS.ROSE_PURPLE,
-                }),
-              ],
-            })
-          );
+          await message.reply({
+            embeds: [
+              createUiEmbed({
+                title: 'Ticket Already Claimed',
+                subtitle: `<@${message.author.id}>, you have already claimed your ticket for this lottery! Check your DMs or private ticket thread.`,
+                footerLeft: `Prefix: ${prefix}`,
+                footerRight: BOT_BRAND,
+                color: COLORS.ROSE_PURPLE,
+              }),
+            ],
+            allowedMentions: {
+              parse: [],
+              users: [message.author.id],
+              repliedUser: true,
+            },
+          });
           return;
         }
       }
@@ -203,16 +204,21 @@ export function createLotteryCommands({
       const { lottery, ticket } = claimRes;
       const snapshot = lotteryStore.getLotteryBlueprintSnapshot(lottery.id, message.guildId);
       const userProfile = extractTicketUserProfile({ author: message.author, member: message.member });
-      const deliveryRes = await buildRenderedTicketDelivery({
-        lottery,
-        snapshot,
-        blueprintLoader: activeLoader,
-        guild: message.guild,
-        user: userProfile,
-        ticketNumber: ticket.ticketNumber,
-        claimedAtMs: ticket.claimedAtMs,
-        renderOptions,
-      });
+      const [dmChannel, deliveryRes] = await Promise.all([
+        typeof message.author?.createDM === 'function'
+          ? message.author.createDM().catch(() => null)
+          : Promise.resolve(null),
+        buildRenderedTicketDelivery({
+          lottery,
+          snapshot,
+          blueprintLoader: activeLoader,
+          guild: message.guild,
+          user: userProfile,
+          ticketNumber: ticket.ticketNumber,
+          claimedAtMs: ticket.claimedAtMs,
+          renderOptions,
+        }),
+      ]);
 
       if (!deliveryRes.ok) {
         if (!claimRes.alreadyClaimed) {
@@ -244,7 +250,11 @@ export function createLotteryCommands({
       let threadId = null;
 
       try {
-        await message.author.send(ticketPayload);
+        if (dmChannel && typeof dmChannel.send === 'function') {
+          await dmChannel.send(ticketPayload);
+        } else {
+          await message.author.send(ticketPayload);
+        }
         deliveredVia = 'dm';
       } catch {
         // Fallback: create a strictly private thread under the lottery channel for bot + user only

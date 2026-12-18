@@ -327,7 +327,7 @@ test('lottery commands enforce confirmation, DM + private thread fallback, draw/
   assert.match(confirmStartUpdates[0].embeds[0].toJSON().title, /Lottery Started/i);
   assert.deepEqual(confirmStartUpdates[0].components, []);
 
-  // USER_1 claims with open DM -> sent via DM + ✅ reaction on message (no thread!)
+  // USER_1 claims with open DM (using parallel createDM pre-warm) -> sent via DM + ✅ reaction on message (no thread!)
   const user1Reactions = [];
   await dispatch({
     id: 'm3',
@@ -339,6 +339,14 @@ test('lottery commands enforce confirmation, DM + private thread fallback, draw/
       id: USER_1,
       bot: false,
       username: 'UserOne',
+      async createDM() {
+        return {
+          async send(p) {
+            dmSent.push({ userId: USER_1, payload: p });
+            return { id: 'dm-1' };
+          },
+        };
+      },
       async send(p) {
         dmSent.push({ userId: USER_1, payload: p });
         return { id: 'dm-1' };
@@ -359,6 +367,37 @@ test('lottery commands enforce confirmation, DM + private thread fallback, draw/
   assert.equal(dmSent[0].payload.files.length, 1);
   assert.deepEqual(user1Reactions, ['✅']);
   assert.equal(createdThreads.length, 0);
+
+  // Repeat ,claim by USER_1 -> MUST NOT react and MUST reply-ping telling them they already claimed!
+  const dupReactions = [];
+  const dupReplies = [];
+  const claimCommand = commands.find((c) => c.name === 'claim');
+  await claimCommand.execute({
+    message: {
+      id: 'm3-dup',
+      guildId: GUILD_1,
+      guild: fakeGuild,
+      channel: lotChannel,
+      author: { id: USER_1, bot: false, username: 'UserOne' },
+      member: memberMap.get(USER_1),
+      async react(emoji) {
+        dupReactions.push(emoji);
+      },
+      reply: async (p) => dupReplies.push(p),
+    },
+    args: [],
+    prefix: ',',
+    invokedBy: 'prefix',
+    correlationId: 'dup-test',
+  });
+  assert.deepEqual(dupReactions, [], 'Duplicate claim must NOT add reaction to message');
+  assert.equal(dupReplies.length, 1);
+  assert.deepEqual(dupReplies[0].allowedMentions, {
+    parse: [],
+    users: [USER_1],
+    repliedUser: true,
+  });
+  assert.match(dupReplies[0].embeds[0].toJSON().description, /already claimed/i);
 
   // USER_2 claims with CLOSED DM -> creates private thread (invitable: false) under lottery channel + ✅
   const user2Reactions = [];

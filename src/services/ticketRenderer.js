@@ -5,11 +5,14 @@ import { boundedCacheSet, cleanTextLine, sanitizeDiscordCdnUrl, sha256Hex } from
 
 const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 25_000_000;
-const AVATAR_TIMEOUT_MS = 5000;
+const AVATAR_TIMEOUT_MS = 1500;
+const AVATAR_CACHE_TTL_MS = 5 * 60_000;
 const MAX_DISCORD_SAFE_BYTES = 7_500_000;
 const cleanedBgCache = new Map();
+const rawBgCache = new Map();
 const textFitCache = new Map();
 const avatarMaskCache = new Map();
+const avatarFetchCache = new Map();
 
 function escapeXml(text) {
   return String(text ?? '')
@@ -56,6 +59,14 @@ async function fetchSafeAvatarBuffer(rawAvatarUrl, fetchImpl) {
   const safeUrl = sanitizeDiscordCdnUrl(rawAvatarUrl);
   if (!safeUrl || typeof fetchImpl !== 'function') return null;
 
+  const isGlobalFetch = fetchImpl === globalThis.fetch;
+  if (isGlobalFetch) {
+    const cached = avatarFetchCache.get(safeUrl);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.buffer;
+    }
+  }
+
   try {
     const response = await fetchImpl(safeUrl, {
       method: 'GET',
@@ -70,10 +81,44 @@ async function fetchSafeAvatarBuffer(rawAvatarUrl, fetchImpl) {
     if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_AVATAR_BYTES) {
       return null;
     }
-    return Buffer.from(arrayBuffer);
+    const buf = Buffer.from(arrayBuffer);
+    if (isGlobalFetch) {
+      boundedCacheSet(avatarFetchCache, safeUrl, { buffer: buf, expiresAt: Date.now() + AVATAR_CACHE_TTL_MS }, 128);
+    }
+    return buf;
   } catch {
     return null;
   }
+}
+
+async function getDecodedBackground(bgBuffer) {
+  const bgHash = sha256Hex(bgBuffer);
+  const cached = rawBgCache.get(bgHash);
+  if (cached) return { bgHash, ...cached };
+
+  const { data, info } = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  // Detect whether background is fully opaque so final output can omit redundant 4th alpha channel
+  let isOpaque = true;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] !== 255) {
+      isOpaque = false;
+      break;
+    }
+  }
+
+  const entry = {
+    rawBuffer: data,
+    width: info.width,
+    height: info.height,
+    channels: info.channels,
+    isOpaque,
+  };
+  boundedCacheSet(rawBgCache, bgHash, entry, 4);
+  return { bgHash, ...entry };
 }
 
 /**
@@ -686,13 +731,13 @@ export async function renderTicketFromBlueprint({
     ? imageBuffer
     : await fs.readFile(blueprint.imagePath);
 
-  const [bgMeta, avatarBuffer] = await Promise.all([
-    sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata(),
+  const [decodedBg, avatarBuffer] = await Promise.all([
+    getDecodedBackground(bgBuffer),
     fetchSafeAvatarBuffer(user?.avatarURL, fetchImpl),
   ]);
 
-  const imgWidth = bgMeta.width;
-  const imgHeight = bgMeta.height;
+  const imgWidth = decodedBg.width;
+  const imgHeight = decodedBg.height;
   if (imgWidth !== blueprint.dimensions.width || imgHeight !== blueprint.dimensions.height) {
     throw new Error(
       `Blueprint image dimensions (${imgWidth}x${imgHeight}) do not match configured dimensions (${blueprint.dimensions.width}x${blueprint.dimensions.height}).`
@@ -700,6 +745,7 @@ export async function renderTicketFromBlueprint({
   }
 
   let placementOverrides = new Map();
+  let useDecodedRaw = true;
   const hasAnyPlaceholder = blueprint.dynamicElements.some((el) =>
     el.placements.some((p) => Boolean(p.placeholderText))
   );
@@ -708,7 +754,6 @@ export async function renderTicketFromBlueprint({
     blueprint.placeholderCleanup?.enabled === true &&
     blueprint.placeholderCleanup?.method === 'background-aware-local-cleanup'
   ) {
-    const bgHash = sha256Hex(bgBuffer);
     const boxesHash = sha256Hex(
       JSON.stringify(
         blueprint.dynamicElements.map((el) =>
@@ -716,7 +761,7 @@ export async function renderTicketFromBlueprint({
         )
       )
     ).slice(0, 16);
-    const cacheKey = `${blueprint.id}:${bgHash}:${boxesHash}:${blueprint.placeholderCleanup.failIfUnidentified !== false}`;
+    const cacheKey = `${blueprint.id}:${decodedBg.bgHash}:${boxesHash}:${blueprint.placeholderCleanup.failIfUnidentified !== false}`;
     let cached = cleanedBgCache.get(cacheKey);
     if (!cached) {
       cached = await cleanPlaceholderGlyphsInMemory(
@@ -730,6 +775,7 @@ export async function renderTicketFromBlueprint({
     }
     bgBuffer = cached.cleanedBuffer;
     placementOverrides = cached.placementOverrides;
+    useDecodedRaw = false;
   }
 
   const initialChar = cleanTextLine(user?.username ?? user?.displayName ?? 'M', 8);
@@ -792,12 +838,22 @@ export async function renderTicketFromBlueprint({
     compositeLayers.push({ input: overlaySvg, left: 0, top: 0 });
   }
 
-  const pipeline = sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).composite(compositeLayers);
-  let outBuffer = await pipeline.png({ compressionLevel: 4, adaptiveFiltering: false }).toBuffer();
+  const buildBaseSharp = () => {
+    const base = useDecodedRaw
+      ? sharp(decodedBg.rawBuffer, {
+          raw: { width: imgWidth, height: imgHeight, channels: decodedBg.channels },
+        })
+      : sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS });
+    const composited = base.composite(compositeLayers);
+    return decodedBg.isOpaque ? composited.removeAlpha() : composited;
+  };
+
+  let outBuffer = await buildBaseSharp()
+    .png({ compressionLevel: 5, adaptiveFiltering: true })
+    .toBuffer();
   if (outBuffer.length > MAX_DISCORD_SAFE_BYTES) {
-    outBuffer = await sharp(bgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
-      .composite(compositeLayers)
-      .png({ compressionLevel: 6, adaptiveFiltering: true })
+    outBuffer = await buildBaseSharp()
+      .png({ compressionLevel: 7, adaptiveFiltering: true })
       .toBuffer();
   }
 
